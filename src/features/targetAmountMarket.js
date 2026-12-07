@@ -42,7 +42,10 @@ function maybeAddButton() {
     const recompute = () => {
         const value = +$input.val() || 0;
         const owned = getRowNumber($modal, 'Owned');
-        const available = getRowNumber($modal, 'Available') || Infinity;
+        // v1.7.1a buy modal has no "Available" row any more; the listing's
+        // remaining stock is the "Selling" row. Order modals have neither,
+        // so there is no upper limit there.
+        const available = getRowNumber($modal, 'Selling') || getRowNumber($modal, 'Available') || Infinity;
         const ok = !!value && value > owned && (value - owned) <= available;
         $target.prop('disabled', !ok);
     };
@@ -60,7 +63,9 @@ function maybeAddButton() {
 }
 
 function getRowNumber($modal, label) {
-    const $row = $modal.find(`.row:contains("${label}")`);
+    // Match the row's label span exactly ("Seller" must not match "Selling").
+    const $row = $modal.find('.row').filter((_i, el) =>
+        ($(el).children('span').first().text() || '').trim() === label).first();
     if (!$row.length) return 0;
     const text = $row.contents().filter(function() {
         return this.nodeType === Node.TEXT_NODE;

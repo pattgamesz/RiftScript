@@ -7,12 +7,14 @@ import { getMode } from '../game/mode.js';
 import { getInsatiableTomeLevel } from '../features/tomeDetector.js';
 import { getDiscordUser, isLinked, openOAuth, unlinkDiscord, setTimer } from '../features/discord.js';
 import { openCombatSimPage } from './combatSimPage.js';
+import { renderChecklistPanel } from '../features/checklist.js';
+import { registerCustomPage, openCustomPage, closeCustomPage, isCustomPageOpen, mountCustomPage } from './customPage.js';
 
 const MENU_ID = 'riftscript-menu-btn';
 const PAGE_TAG = 'riftscript-page';
 
-let isOpen = false;
 let activeMenu = 'info';
+const isOpen = () => isCustomPageOpen(PAGE_TAG);
 
 function migrateUISettings() {
     // Migrate old mode-scoped UI settings to global keys
@@ -170,33 +172,24 @@ export function initMenu() {
         applyUIChanges();
     });
 
+    registerCustomPage(PAGE_TAG, {
+        navId: MENU_ID,
+        title: 'RiftScript',
+        icon: { src: '/assets/items/blueprint.png' },
+        render: () => { activeMenu = 'info'; renderPage(); },
+    });
+
     events.on('page', (page) => {
         // Re-arm nav button polling in case Angular removed our button on
         // navigation. The poller self-stops as soon as the button is back.
         if (!document.getElementById(MENU_ID)) navBtnPoller.start();
-        // Navigated away — clean up our page (same as Pancake's handlePage)
-        if (page.type !== 'riftscript') {
-            $(PAGE_TAG).remove();
-            $(`#${MENU_ID}`).removeClass('rs-nav-active');
-            if (isOpen) {
-                $('header-component div.wrapper > div.image').show();
-                // Fix header title — Angular sometimes stops updating it
-                // But don't override if another custom page is taking over
-                if (page.type !== 'combatsim') {
-                    let headerName = page.type;
-                    headerName = headerName.charAt(0).toUpperCase() + headerName.slice(1);
-                    $('header-component div.wrapper > div.title').text(headerName);
-                }
-            }
-            isOpen = false;
-        }
         if (page.type === 'action' && settings.get('recipe-clickthrough')) {
             setTimeout(applyRecipeClickthrough, 200);
             clickthroughPoller.start();
         }
     });
     window.addEventListener('riftscript-discord-updated', () => {
-        if (isOpen) renderPage();
+        if (isOpen()) renderPage();
     });
 }
 
@@ -209,7 +202,7 @@ function injectNavButton() {
 
     const btn = $(`
         <button id="${MENU_ID}" type="button" class="riftscript-nav-btn">
-            <div class="riftscript-nav-logo">RS</div>
+            <img class="riftscript-nav-icon" src="/assets/items/blueprint.png" alt="">
             <div class="name">RiftScript${RIFTSCRIPT_DEV ? ' <span style="color:#f59e0b;font-size:0.7em">DEV</span>' : ''}</div>
         </button>
     `);
@@ -217,12 +210,8 @@ function injectNavButton() {
     btn.on('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        if (isOpen) {
-            cleanupPage();
-            triggerAngularNav('settings');
-        } else {
-            openPage();
-        }
+        if (isOpen()) closeCustomPage();
+        else openCustomPage(PAGE_TAG);
     });
 
     settingsBtn.after(btn);
@@ -230,73 +219,11 @@ function injectNavButton() {
 
 // ─── Page Lifecycle ──────────────────────────────────────────
 
-function triggerAngularNav(page) {
-    window.history.pushState({}, '', page);
-    window.history.pushState({}, '', page);
-    window.history.back();
-}
-
-async function goToPage(page) {
-    if (page === 'settings') {
-        // Angular won't re-route if already on settings — go elsewhere first
-        triggerAngularNav('merchant');
-        await waitForElement('merchant-page', 3000);
-    }
-    triggerAngularNav(page);
-}
-
-async function openPage() {
-    isOpen = true;
-    activeMenu = 'info';
-
-    // If a custom page is already open, just remove and re-render
-    if ($(PAGE_TAG).length) {
-        $(PAGE_TAG).remove();
-    } else {
-        // Navigate to settings via Angular, wait for it, then remove it
-        await goToPage('settings');
-        await waitForElement('settings-page', 3000);
-        $('settings-page').remove();
-    }
-
-    // Update header
-    $('header-component div.wrapper > div.title').text('RiftScript');
-    $('header-component div.wrapper > div.image').hide();
-
-    // Update nav active state
-    $('nav-component button').removeClass('active-link');
-    $(`#${MENU_ID}`).addClass('rs-nav-active');
-
-    // Push our path
-    history.pushState({}, '', 'riftscript');
-
-    renderPage();
-}
-
-function cleanupPage() {
-    isOpen = false;
-    $(PAGE_TAG).remove();
-    $(`#${MENU_ID}`).removeClass('rs-nav-active');
-    $('header-component div.wrapper > div.image').show();
-}
-
-function waitForElement(selector, timeout = 2000) {
-    return new Promise((resolve) => {
-        if ($(selector).length) return resolve();
-        const interval = setInterval(() => {
-            if ($(selector).length) {
-                clearInterval(interval);
-                resolve();
-            }
-        }, 50);
-        setTimeout(() => { clearInterval(interval); resolve(); }, timeout);
-    });
-}
-
 // ─── Render ──────────────────────────────────────────────────
 
 const MENU_TABS = [
     { id: 'info',     label: 'Info' },
+    { id: 'checklist', label: 'Checklist' },
     { id: 'settings', label: 'Settings' },
     { id: 'combat',   label: 'Combat Calc' },
     { id: 'discord',  label: 'Discord' },
@@ -355,7 +282,40 @@ function renderChangelogCard() {
         <div class="rs-card">
             <div class="rs-card-header">Changelog</div>
             <div class="rs-changelog">
-                                <div class="rs-changelog-section">v1.6.11 — Tribute filter fix: actually clear the game's search box</div>
+                                <div class="rs-changelog-section">v1.7.3.2 — Helpers: best action, XP/h breakdown, combat, adventure maps, checklist</div>
+                                <ul>
+                                    <li><b>Best action:</b> a card on skill pages with your fastest unlocked actions by XP/h, how much faster the best one is than the action you're viewing, materials per hour and how long your bag lasts, the next better unlock, and the time to level 100 and 130.</li>
+                                    <li><b>XP/h breakdown:</b> see how much XP/h each bonus gives you (tool, runes, tomes, jewellery, potions, traits, marks, attunement, relics, house, guild, map passives) and what the next tool upgrade or an unused potion would add, using the game's own formula.</li>
+                                    <li><b>Combat helper:</b> on monster and Outskirts pages, your best monsters for your current gear (XP/h, kills, food, keys, survival), what you still need for an Outskirts action, and which single gear upgrade helps most.</li>
+                                    <li><b>Adventure map helper:</b> Tier Points, the weekly Research Point upgrade and the free daily tier-up at a glance. Each map shows which passive an upgrade would raise, T11/T12 passives show their real (T10) chance, and maps worth keeping get a Keep tag.</li>
+                                    <li><b>Checklist tab:</b> a new tab in this menu lists what's still open today and this week (daily and guild quests, map creations, tier upgrades, weekly adventures, challenge entries) and what's ready to claim or still running, each with a countdown. A small green number on the RiftScript button counts what's ready to claim (can be turned off in the tab).</li>
+                                    <li>All of these can be switched off under Settings → Helpers.</li>
+                                </ul>
+                                <div class="rs-changelog-section" style="margin-top:16px;padding-top:12px;border-top:1px solid #2a3a50">v1.7.3.1 — Guild quest shopping, weekly reminders, whole-market deals (game v1.7.3)</div>
+                                <ul>
+                                    <li><b>Guild quests in the market:</b> open quests sit in the Filter tab. Click one to see only that item, cheapest first, with a plan for what's still needed: which listings to buy from, how many from each and the total cost. Rows to buy from get a green "buy N" tag. Quest data older than 5 minutes gets an Update button that opens the Guild page and comes straight back.</li>
+                                    <li><b>Game update v1.7.2a:</b> the game now sorts the market by cost per use itself (type <b>/</b> in the search, e.g. /charcoal, /parts), so RiftScript's own Charcoal, Compost, Metal Parts, Arcane Powder, Sigil Pieces, Potion Mix, Pet Snacks and Research Points filters are gone. Saved filters for them now open the game's sort. Guild quests, saved searches and Rift ★ stay. Rift ★ also shows in the game's cost-per-use view. Fruit searches ("Apple Fruit"), the new Attunement Effect mastery passive (attunement chance) and the game's new fight win rate are in.</li>
+                                    <li><b>Game update v1.7.3:</b> game data refreshed. Combat Sim map passives now count up to tier 10 at any Exploring level (the game removed the Exploring soft cap; old tier 11–12 passives count as 10). The game now sorts food by cost per HP (<b>/health</b>) and tribute items by cost per tribute (<b>/forest</b>, <b>/mountain</b>, <b>/ocean</b>) itself, with the same item lists and values RiftScript used. Picking Food or a tribute in RiftScript's Filter tab now types that command, and saved Food / tribute filters open it. The game's 250-row limit no longer hides tribute items, so the old search workaround is gone. Market prices are no longer misread while one of these sorts is on.</li>
+                                    <li><b>Whole-market best values:</b> Food and each tribute list the 10 best listings across the whole market, with the seller and Rift ★. The filter list shows the cheapest current value per filter.</li>
+                                    <li><b>Weekly reminders:</b> a badge next to Adventure when a weekly adventure is still unused near the weekly reset, and next to Challenges when you bought fewer entries than your weekly target (Settings).</li>
+                                    <li><b>Challenges page:</b> the buttons you click step by step stay in one spot. Optional: block the Grandmaster tier (or every tier above one you choose) so it can't be bought or started by accident.</li>
+                                    <li><b>Pets:</b> a "worse" tag on pets that another pet of the same family beats on every point, plus an "only worse / duplicates" filter.</li>
+                                    <li><b>Daily quests:</b> pick your preferred skills with the gear icon on the Quests page; their quests get highlighted.</li>
+                                    <li><b>Fixes:</b> best-deal searches match exact item names, skill levels go past 130 like in the game, dropdown lists are readable on Windows, inventory value sits below your items.</li>
+                                </ul>
+                                <div class="rs-changelog-section" style="margin-top:16px;padding-top:12px;border-top:1px solid #2a3a50">v1.7.0 — Up to date with game v1.7.1a</div>
+                                <ul>
+                                    <li><b>New:</b> menu timers (House, Attunement, Adventure, Guild), attunement panel, live loot summary, upgrade costs on Smithing / Smelting / Enchanting, Mastery % and Trait %, inventory value (with market prices).</li>
+                                    <li><b>Fresh game data straight from the game client:</b> tiers 9–10 (Shadowbark, Elderwood, Sylvan, Glacial, Marlin, Dragonfish), Mega/Ultimate potions and sigils, Tomes 9–10, level 115/130 monsters and expeditions. A notice shows when the game is newer than RiftScript's data.</li>
+                                    <li><b>Estimator:</b> drop chances were read wrong (e.g. Pine Tree showed 100% apples instead of 5%), so gold/hr was too high on most skills. Item value now uses the lowest market listing you last saw, else the NPC price. Tier countdown runs to level 130. Potions, sigils and brews count 20 per hour.</li>
+                                    <li><b>Combat Sim:</b> monster list is back, including elites and Outskirts. Accuracy, armour, style advantage, XP/hr, food heal values, Elite Keys per hour, Insatiable tome and potion values now follow the game. Outskirts shows win chance and whether you can start it.</li>
+                                    <li><b>Market:</b> your own listings no longer count as competitors, the Min price button works again, the listing-limit warning reads the real total, target button uses "Selling".</li>
+                                    <li><b>Pets &amp; expeditions:</b> all 10 expeditions, pet levels to 130, ability cap per pet tier.</li>
+                                    <li><b>RiftScript and Combat Sim pages open instantly:</b> no more flashing through the Merchant and Settings pages, the game's own page title and menu highlight keep working, the back button no longer lands on empty pages, and a page that was open comes back after a reload.</li>
+                                    <li><b>Uses the game's own data and formulas:</b> player, market and guild data are read from the game's own responses instead of separate requests (RiftScript now sends at most one request of its own per session, only when it was loaded too late to see the game's). Estimator and Combat Sim numbers come from the game's own formulas, checked against the Estimates tab; the panel and the sim say which formulas ran.</li>
+                                    <li><b>Other:</b> Insatiable tome detection up to tier 10, XP/hr read correctly on the Estimates tab, single/multiplayer detection fixed for players without a single-player character, login token refreshed so player data keeps loading after an hour.</li>
+                                </ul>
+                                <div class="rs-changelog-section" style="margin-top:16px;padding-top:12px;border-top:1px solid #2a3a50">v1.6.11 — Tribute filter fix: actually clear the game's search box</div>
                                 <ul>
                                     <li><b>Selecting a Tribute filter (Forest / Mountain / Ocean) now reliably clears the game's search input.</b> Previously, if you'd typed something in the game's search box before clicking a tribute, Angular silently rolled back our attempt to clear it — the stale search stayed active and intersected with the tribute matcher. Reported symptom: <i>"only logs visible in Forest, nothing visible in Ocean"</i> (the stuck word was "Log"). Fix uses the native <code>HTMLInputElement</code> value setter so Angular sees the clear as real user input and doesn't revert it.</li>
                                 </ul>
@@ -369,7 +329,7 @@ function renderChangelogCard() {
                                 <ul>
                                     <li><b>Best-deal market filters revamped</b> — each preset (Food, Charcoal, Compost, Arcane Powder, Pet Snacks, Metal Parts, Sigil Pieces, Research Points, Potion Mix) now sorts by the metric that actually matters: gold per HP, gold per coal, gold per compost, etc. Each row shows the per-item yield + the cost efficiency with a colour threshold.</li>
                                     <li><b>Tribute filters</b> (Forest / Mountain / Ocean) use the API's <code>price</code> as the per-item tribute weight. Listings sorted by listing price ÷ tribute value — lower is a better deal per tribute point.</li>
-                                    <li><b>Hybrid game-data source</b> — items / actions / drops / ingredients / monsters / skills / structures now sourced from the live <a href="https://rift-guild.com/api/gameData" target="_blank">rift-guild gameData API</a> (extracted directly from ironwoodrpg's main.js, 1h CDN cache). Pets / petPassives / expeditions still self-hosted in the original Pancake shape so the expedition calc stays stable.</li>
+                                    <li><b>Hybrid game-data source</b> — items / actions / drops / ingredients / monsters / skills / structures now come from game data extracted from the game client (served with RiftScript). Pets / petPassives / expeditions still self-hosted in the original Pancake shape so the expedition calc stays stable.</li>
                                     <li><b>Recipe Clickthrough</b> re-applies on every sub-tab open — skills with Outskirts / Village tabs no longer fall back to disabled buttons after switching.</li>
                                     <li><b>Pet panel</b>: expedition tier / week dropdowns no longer revert to old values mid-click; panel re-renders skip while a <code>&lt;select&gt;</code> is open. Pet reader reset to the v1.5.6 behaviour the panel was built on.</li>
                                 </ul>
@@ -592,6 +552,7 @@ function renderChangelogCard() {
 
 const TAB_RENDERERS = {
     info: () => renderInfoCard() + renderChangelogCard(),
+    checklist: renderChecklistPanel,
     settings: renderSettingsCard,
     combat: renderCombatCard,
     discord: renderDiscordCard,
@@ -683,17 +644,35 @@ function renderPage() {
     });
 
     page.find('#rs-open-combatsim').on('click', () => {
-        cleanupPage();
         openCombatSimPage();
     });
 
-    // Insert into the game's page area (same place settings-page was)
-    $('div.padding > div.wrapper > router-outlet').after(page);
+    mountCustomPage(PAGE_TAG, page);
 }
 
 // ─── Settings Card ───────────────────────────────────────────
 
+// Number inputs (class rs-feature-number, data-key, data-min, data-max) save on
+// change. Delegated once so it survives every re-render of the page.
+let numberSettingsBound = false;
+function bindNumberSettings() {
+    if (numberSettingsBound) return;
+    numberSettingsBound = true;
+    $(document).on('change', `${PAGE_TAG} .rs-feature-number`, function() {
+        const $el = $(this);
+        const min = Number($el.data('min'));
+        const max = Number($el.data('max'));
+        let v = Number(String($el.val()).replace(',', '.'));
+        if (!Number.isFinite(v) || v < 0) v = 0;
+        if (Number.isFinite(min)) v = Math.max(min, v);
+        if (Number.isFinite(max)) v = Math.min(max, v);
+        $el.val(v);
+        settings.set($el.data('key'), v);
+    });
+}
+
 function renderSettingsCard() {
+    bindNumberSettings();
     const uiChanges = settings.get('ui-changes');
     const recipeClickthrough = settings.get('recipe-clickthrough');
     const setting = (key, label, desc, defaultOn = false) => {
@@ -709,6 +688,19 @@ function renderSettingsCard() {
                     <input type="checkbox" class="rs-feature-toggle" data-key="${key}" ${checked ? 'checked' : ''}>
                     <span class="rs-toggle-slider"></span>
                 </label>
+            </div>
+        `;
+    };
+    const numberSetting = (key, label, desc, { min = 0, max = 9999, step = 1, fallback = 0 } = {}) => {
+        const stored = Number(settings.get(key));
+        const value = Number.isFinite(stored) ? stored : fallback;
+        return `
+            <div class="rs-row rs-setting-row">
+                <div class="rs-setting-info">
+                    <span>${label}</span>
+                    <span class="rs-setting-desc">${desc}</span>
+                </div>
+                <input type="number" class="rs-combat-input rs-feature-number" data-key="${key}" data-min="${min}" data-max="${max}" min="${min}" max="${max}" step="${step}" value="${value}">
             </div>
         `;
     };
@@ -745,9 +737,39 @@ function renderSettingsCard() {
                     <span class="rs-toggle-slider"></span>
                 </label>
             </div>
+            ${numberSetting('nav-timer-warn-hours', 'Menu timers turn red below (hours)', 'Timers in the game menu turn red when less than this many hours are left. 0 = off.', { min: 0, max: 168, step: 0.5 })}
+        </div>
+        <div class="rs-card">
+            <div class="rs-card-header">Weekly Reminders</div>
+            ${setting('nav-reminder-adventure', 'Adventure reminder', 'Badge next to Adventure in the game menu when weekly adventures are still unused: on the last day before the weekly reset (Monday 00:00 UTC), or already the last two days when none was used.', true)}
+            ${setting('nav-reminder-challenges', 'Challenge reminder', 'Badge next to Challenges in the game menu on the last day before the weekly reset when you bought fewer challenge entries this week than your target.', true)}
+            ${numberSetting('nav-reminder-challenges-target', 'Weekly challenge entries to buy', 'How many challenge entries you want to buy each week (the coin price doubles with each one). 0 = off.', { min: 0, max: 99, step: 1, fallback: 1 })}
+        </div>
+        <div class="rs-card">
+            <div class="rs-card-header">Helpers</div>
+            ${setting('best-action', 'Best action &amp; time to goal', 'On skill pages: your fastest unlocked actions by XP/h, the gap to the action shown, materials per hour and how long your bag lasts, the next better unlock, and the time to level 100 and 130.', true)}
+            ${setting('xp-breakdown', 'XP/h breakdown', 'On skill pages: what your XP/h is made of (how much you would lose without each bonus) and a few what-ifs (next tool or tome upgrade, a potion, sigil or brew you own but are not using). Uses the game\'s own formula.', true)}
+            ${setting('combat-helper', 'Combat helper', 'On monster and Outskirts pages: the best monsters for your gear (XP/h, kills, food, keys, survival), what an Outskirts action still needs, and the gear upgrade that helps most.', true)}
+            ${setting('adventure-helper', 'Adventure map helper', 'On the Adventure page: Map Effect, Tier Points, the weekly Research Point upgrade and the free daily tier-up, which passive each map\'s upgrade would raise, the real chance of T11/T12 passives and a Keep tag on maps worth keeping.', true)}
+        </div>
+        <div class="rs-card">
+            <div class="rs-card-header">Challenges &amp; Quests</div>
+            ${setting('challenge-fixed-buttons', 'Challenge buttons in a fixed spot', 'Challenges page: Buy / Start, View Action / Auto Complete and Claim Reward always sit at the top of the challenge card, so they don\'t move between steps.', true)}
+            ${setting('challenge-block-grandmaster', 'Block Grandmaster challenge', 'Challenges page: greys out the Grandmaster tier so it can\'t be selected, and disables Buy / Start while it is shown.', false)}
+            ${numberSetting('challenge-max-tier', 'Highest challenge tier allowed', 'Challenges page: tiers above this one are greyed out and can\'t be started (1 = Beginner … 6 = Master … 8 = Legendary). 0 = no limit.', { min: 0, max: 8, step: 1, fallback: 0 })}
+            ${setting('quest-highlight', 'Highlight preferred quests', 'Quests page: a gear icon in the Daily Quests header lets you pick skills; their daily quests get highlighted.', true)}
+        </div>
+        <div class="rs-card">
+            <div class="rs-card-header">Progress &amp; Value</div>
+            ${setting('mastery-progress', 'Mastery progress', 'Mastery page: completion % on every unfinished skill and the cost of buying the missing tier items.', true)}
+            ${setting('trait-progress', 'Trait progress', 'Traits page: progress to the next level on every trait.', true)}
+            ${setting('inventory-value', 'Inventory value', 'Inventory page: total value of your bag plus coins, grouped by item type.', true)}
+            ${setting('inventory-market-value', 'Inventory market value', 'Uses market prices from your last market visit. These can be outdated or incomplete, so values may be off.', true)}
         </div>
         <div class="rs-card">
             <div class="rs-card-header">Market</div>
+            ${setting('marketBestValues', 'Whole-market best values', 'In the Filter tab, list the 10 cheapest listings across the whole market for the selected Best-deal type or tribute, and show the cheapest value next to each filter.', true)}
+            ${setting('marketFilterGuildQuests', 'Guild quests in market filter', 'Show open guild quests (item + amount left) at the bottom of the Filter tab. Click one to search for it.', true)}
             ${setting('market-competition', 'Competition indicator', 'Colored dot on your own listings if others match (orange) or undercut (red) your price.', true)}
             ${setting('market-listing-limit', 'Listing limit warning', 'Banner when more than 250 listings exist for the current item — game UI caps at 250.', true)}
             ${setting('market-price-buttons', 'Price buttons', 'Adds Min / Low / High quick-fill buttons next to the Price input when listing.', true)}

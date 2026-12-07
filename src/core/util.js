@@ -2,12 +2,13 @@
 export function levelToExp(level) {
     if (level <= 1) return 0;
     if (level <= 100) return Math.floor(Math.pow(level, 3.5) * 6 / 5);
-    return Math.round(12_000_000 * Math.pow(Math.pow(3500, 0.01), level - 100));
+    return Math.floor(12_000_000 * Math.pow(Math.pow(3500, 0.01), level - 100));
 }
 
 export function expToLevel(exp) {
     if (exp <= 0) return 1;
     if (exp <= 12_000_000) return Math.floor(Math.pow((exp + 1) / 1.2, 1 / 3.5));
+    // Skill levels have no maximum (game client v1.7.1a, Oi()). Traits and pets do stop at 130: their callers cap it.
     return 100 + Math.floor(Math.log((exp + 1) / 12_000_000) / Math.log(Math.pow(3500, 0.01)));
 }
 
@@ -48,6 +49,7 @@ export function parseNumber(text) {
     if (s.endsWith('%')) mult = 0.01;
     if (s.endsWith('K')) mult = 1_000;
     if (s.endsWith('M')) mult = 1_000_000;
+    if (s.endsWith('B')) mult = 1_000_000_000;
     return Math.round((parseFloat(s) || 0) * mult * 100) / 100;
 }
 

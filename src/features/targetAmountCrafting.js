@@ -65,8 +65,11 @@ function maybeAddButton() {
     recompute();
 }
 
+// v1.7.1a craft modal rows: "Owned", "Craftable", "Estimated Time", each
+// `<div class="row"><span>Label</span> value</div>`. Match the label exactly.
 function getRowNumber($modal, label) {
-    const $row = $modal.find(`.row:contains("${label}")`);
+    const $row = $modal.find('.row').filter((_i, el) =>
+        ($(el).children('span').first().text() || '').trim() === label).first();
     if (!$row.length) return 0;
     const text = $row.contents().filter(function() {
         return this.nodeType === Node.TEXT_NODE;

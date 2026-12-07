@@ -3,6 +3,9 @@
 //   • Highlight duplicates (family has > 1 in collection)
 //   • Inline stat chips per pet (H/A/D %) sourced from our modal-scrape cache
 //   • Gold "best" star on the per-family champion (unique top across H+A+D)
+//   • Dim "worse" chip on pets another owned pet of the same line beats on
+//     every point (see src/game/petCompare.js), with an "only worse /
+//     duplicates" filter
 //   • Sort by level / health / attack / defense / family
 import * as events from '../core/events.js';
 import { trigger as triggerPetReader } from '../game/petReader.js';
@@ -11,6 +14,8 @@ import { get as gget, set as gset, getOnDefault } from '../core/settings.js';
 import { getPetStats, setPetStats, getCachedCount } from '../core/petStats.js';
 import { formatNumber, escapeHtml, MOBILE_BREAKPOINT, retryAfter, debounce, pollUntilDone } from '../core/util.js';
 import { getExpeditionResults, scrapeRotationsFromDOM } from './expeditionCalc.js';
+import { findWorsePets, worseTooltip } from '../game/petCompare.js';
+import { injectCssOnce } from './pageOverlayKit.js';
 
 const PANEL_ID = 'rs-pet-panel';
 const FAMILY_KEY = 'pet-filter-family';
@@ -22,11 +27,41 @@ const EXP_WEEK_KEY = 'pet-exp-week-offset';
 const EXP_TIER_KEY = 'pet-exp-selected-tier';
 const CHIPS_ENABLED_KEY = 'pet-chips-enabled';
 const ICON_COLORS_KEY = 'pet-icon-colors-enabled';
+const WORSE_KEY = 'pet-mark-worse';            // default on
+const ONLY_WORSE_KEY = 'pet-only-worse-dups';  // default off
+const WORSE_STYLE_ID = 'rs-pet-worse-css';
+
+// Quiet marker: dim dashed chip + slightly faded row. Same chip metrics as
+// .rs-pet-chip so it sits in the additions row without shifting anything.
+const WORSE_CSS = `
+.rs-pet-worse-chip {
+    display: inline-flex;
+    align-items: center;
+    border-radius: 4px;
+    padding: 2px 6px;
+    border: 1px dashed rgba(255,255,255,0.22);
+    color: rgba(255,255,255,0.5);
+    font-size: 12px;
+    line-height: 1.4;
+    letter-spacing: 0.25px;
+    white-space: nowrap;
+    cursor: help;
+}
+.rs-pet-worse-wrap {
+    margin-top: 6px;
+    display: flex;
+}
+taming-page button.row.rs-pet-worse-row .image {
+    opacity: 0.55;
+}
+.rs-pet-legend-row .rs-pet-worse-chip { flex-shrink: 0; }
+`;
 
 let activeTab = 'manager'; // 'manager' | 'expedition'
 let panelPoller = null;    // self-stopping poller, only runs while on taming
 
 export function initPetFilter() {
+    injectCssOnce(WORSE_STYLE_ID, WORSE_CSS);
     activeTab = gget(TAB_KEY, 'manager');
     // Migrate: rotation tab was removed (merged into expedition detail view)
     if (activeTab === 'rotation') {
@@ -110,6 +145,14 @@ function bindDelegatedHandlers() {
     });
     $(document).on('change', `${sel} .rs-pet-perfect`, function() {
         gset(PERFECT_KEY, $(this).is(':checked'));
+        triggerPetReader();
+    });
+    $(document).on('change', `${sel} .rs-pet-worse`, function() {
+        gset(WORSE_KEY, $(this).is(':checked'));
+        triggerPetReader();
+    });
+    $(document).on('change', `${sel} .rs-pet-only-worse`, function() {
+        gset(ONLY_WORSE_KEY, $(this).is(':checked'));
         triggerPetReader();
     });
     $(document).on('change', `${sel} .rs-pet-chips-toggle`, function() {
@@ -277,6 +320,20 @@ function renderManagerTab() {
             </label>
         </div>
         <div class="rs-pet-row">
+            <div class="rs-pet-label">Mark worse pets</div>
+            <label class="rs-toggle">
+                <input type="checkbox" class="rs-pet-worse" ${getOnDefault(WORSE_KEY) ? 'checked' : ''}>
+                <span class="rs-toggle-slider"></span>
+            </label>
+        </div>
+        <div class="rs-pet-row">
+            <div class="rs-pet-label">Only show worse / duplicates</div>
+            <label class="rs-toggle">
+                <input type="checkbox" class="rs-pet-only-worse" ${gget(ONLY_WORSE_KEY) ? 'checked' : ''}>
+                <span class="rs-toggle-slider"></span>
+            </label>
+        </div>
+        <div class="rs-pet-row">
             <div class="rs-pet-label">Only show perfect stats</div>
             <label class="rs-toggle">
                 <input type="checkbox" class="rs-pet-perfect" ${gget(PERFECT_KEY) ? 'checked' : ''}>
@@ -295,6 +352,10 @@ function renderManagerTab() {
                 <span class="rs-pet-legend-star">★</span>
                 <span class="rs-pet-legend-dup"></span>
                 <span>★ best in family · highlighted row = exact duplicate · opening a pet outlines the modal green/gold (also on hatchlings).</span>
+            </div>
+            <div class="rs-pet-legend-row">
+                <span class="rs-pet-worse-chip">worse</span>
+                <span>Another pet of the same line has the same or better H / A / D and passives (less or no Hunger) and beats it somewhere. Compared at full potential: level and evolution form are ignored, they even out. Hover the chip to see which pet.</span>
             </div>
         </div>
     `;
@@ -451,7 +512,10 @@ function computeStatBestPerFamily(pets) {
 function applyToList(pets) {
     if (!pets?.length) return;
     const family = gget(FAMILY_KEY, 'All');
-    const dup = !!gget(DUP_KEY);
+    // Same default as the panel checkbox (on until switched off).
+    const dup = getOnDefault(DUP_KEY);
+    const markWorse = getOnDefault(WORSE_KEY);
+    const onlyWorse = !!gget(ONLY_WORSE_KEY);
     const sort = gget(SORT_KEY, 'default');
     const onlyPerfect = !!gget(PERFECT_KEY);
     const chipsEnabled = getOnDefault(CHIPS_ENABLED_KEY);
@@ -486,10 +550,21 @@ function applyToList(pets) {
     const fingerprintCount = countFingerprints(pets);
     const bestPerFamily = computeBestPerFamily(pets);
     const statBestPerFamily = computeStatBestPerFamily(pets);
+    // Worse = beaten on every point by another owned pet of the same line.
+    // Any owned pet (team / ranch too) can be the better one; only main-
+    // collection pets get marked, like the duplicate highlight.
+    const worse = (markWorse || onlyWorse)
+        ? findWorsePets(
+            pets.map((p, i) => ({ key: i, family: p.family, stats: p.cachedStats, name: p.name, level: p.level, location: p.location })),
+            { markable: p => p.location === 'collection' })
+        : new Map();
 
-    for (const pet of pets) {
-        decoratePet(pet, { family, dup, onlyPerfect, chipsEnabled, fingerprintCount, bestPerFamily, statBestPerFamily });
-    }
+    pets.forEach((pet, i) => {
+        decoratePet(pet, {
+            family, dup, onlyPerfect, chipsEnabled, fingerprintCount, bestPerFamily, statBestPerFamily,
+            markWorse, onlyWorse, worse: worse.get(i) || null,
+        });
+    });
 
     // Sort via CSS `order` so DOM order stays stable — critical for breeders
     // where groupIndex disambiguates same-name pets.
@@ -503,31 +578,40 @@ function applyToList(pets) {
 
 function decoratePet(pet, ctx) {
     const $el = pet.element;
-    $el.removeClass('rs-pet-duplicate rs-pet-best rs-pet-release-row');
-    $el.find('.rs-pet-chip, .rs-pet-best-star, .rs-pet-additions, .rs-pet-release').remove();
+    $el.removeClass('rs-pet-duplicate rs-pet-best rs-pet-release-row rs-pet-worse-row');
+    $el.find('.rs-pet-chip, .rs-pet-best-star, .rs-pet-additions, .rs-pet-release, .rs-pet-worse-chip, .rs-pet-worse-wrap').remove();
     $el.find('.tags > *').removeClass('rs-pet-chip-best-perfect');
     // Mark the row so the panelPoller can tell whether the game has re-
     // rendered it (level-up, breed, equipment change wipe our injected
     // children). A row missing this class on a poll tick → re-trigger.
     $el.addClass('rs-pet-processed');
 
-    // Family filter applies only to the main collection
+    const fp = fingerprintOf(pet);
+    const isDuplicate = !!fp && ctx.fingerprintCount[fp] > 1;
+
+    // Family filter (and the "only worse / duplicates" filter) apply only to
+    // the main collection.
     if (pet.location === 'collection') {
-        $el.css('display', ctx.family === 'All' || pet.family === ctx.family ? '' : 'none');
+        const familyOk = ctx.family === 'All' || pet.family === ctx.family;
+        const worseOk = !ctx.onlyWorse || isDuplicate || !!ctx.worse;
+        $el.css('display', familyOk && worseOk ? '' : 'none');
     } else {
         $el.css('display', '');
     }
 
-    if (ctx.dup && pet.location === 'collection') {
-        const fp = fingerprintOf(pet);
-        if (fp && ctx.fingerprintCount[fp] > 1) $el.addClass('rs-pet-duplicate');
-    }
+    const dupMarked = ctx.dup && pet.location === 'collection' && isDuplicate;
+    if (dupMarked) $el.addClass('rs-pet-duplicate');
 
     const s = pet.cachedStats;
     // Chips toggle: when off, skip all our chip injection so only the game's
     // native tags show. Best-star / family-filter / duplicate-highlight still apply.
     if (ctx.chipsEnabled && s && (s.health != null || s.attack != null || s.defense != null)) {
         injectStatAndPassiveChips(pet, s, ctx);
+    }
+
+    // Duplicates keep their own highlight; the worse chip is for the rest.
+    if (ctx.markWorse && ctx.worse && !dupMarked && pet.location === 'collection') {
+        injectWorseChip(pet, ctx.worse);
     }
 
     if (ctx.bestPerFamily[pet.family] === petKey(pet) && pet.location === 'collection') {
@@ -622,6 +706,20 @@ function injectStatAndPassiveChips(pet, s, ctx) {
             `<span class="rs-pet-release" title="No perfect stats — release candidate">✕</span>`
         );
     }
+}
+
+function injectWorseChip(pet, info) {
+    const $el = pet.element;
+    if (!$el?.length) return;
+    const chip = `<span class="rs-pet-worse-chip" title="${escapeHtml(worseTooltip(pet, info))}">worse</span>`;
+    $el.addClass('rs-pet-worse-row');
+    const $additions = $el.find('.rs-pet-additions').first();
+    if ($additions.length) { $additions.append(chip); return; }
+    // Chips off: own row under the game's tags (the game's tag row is left alone).
+    const $wrap = $(`<div class="rs-pet-worse-wrap">${chip}</div>`);
+    const $tags = $el.find('.tags').first();
+    if ($tags.length) $tags.after($wrap);
+    else $el.find('.image').next().append($wrap);
 }
 
 function sortPets(pets, by) {

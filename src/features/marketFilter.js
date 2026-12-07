@@ -1,10 +1,13 @@
 // Market filter — Pancake-style: preset Type filters + saved searches + Rift members highlight.
 import * as events from '../core/events.js';
-import { trigger as triggerMarketReader } from '../game/marketReader.js';
+import { trigger as triggerMarketReader, getCapturedListings } from '../game/marketReader.js';
+import { getCachedUser } from '../core/userCache.js';
+import { buyPlan, stepKey, renderQuestPlan, injectQuestPlanCss } from './questBuyPlan.js';
 import { loadRiftMembers, isRiftMember, getMemberInfo, getMemberCount } from '../core/riftMembers.js';
 import { data } from '../game/data.js';
 import { formatNumber, escapeHtml, escapeAttr, escapeRegex, MOBILE_BREAKPOINT, retryAfter } from '../core/util.js';
 import { getQuests as getGuildQuests, scheduleResetRefresh, formatTimeRemaining, nextDailyReset } from './guildQuests.js';
+import { renderBestValues, bindBestValues, cheapestLabels, bestValuesOutdated, renderFilterQuests } from './marketBestValues.js';
 
 const PANEL_ID = 'rs-market-panel';
 const FILTERS_KEY = 'riftscript_market_filters_v1';
@@ -15,19 +18,23 @@ const CURRENT_KEY = 'riftscript_market_current_v1';
 const RATIO_GOOD_MAX = 3;
 const RATIO_NEUTRAL_MAX = 5;
 
-// Preset categories. Each maps to a "target" item name; conversions are
-// resolved at runtime via data.drops + data.actions + data.ingredients.
-const TYPE_TO_ITEM_NAME = {
-    'Food': 'Health',
-    'Charcoal': 'Charcoal',
-    'Compost': 'Compost',
-    'Arcane Powder': 'Arcane Powder',
-    'Pet Snacks': 'Pet Snacks',
-    'Metal Parts': 'Metal Parts',
-    'Sigil Pieces': 'Sigil Pieces',
-    'Research Points': 'Research Points',
-    'Potion Mix': 'Potion Mix',
+// Cost-per-unit sorts the game has built in: type "/" in the market search, or use its Filter button (Buy tab).
+// v1.7.2a added the cost-per-use ones, v1.7.3 food by cost per HP (/health) and the tributes by cost per tribute
+// (/forest, /mountain, /ocean). RiftScript no longer filters or re-sorts rows for any of them: picking Food or a
+// tribute types the game's command, and saved filters for them open it. What RiftScript still adds for Food and the
+// tributes is the whole-market best list (marketBestValues.js) with seller and Rift ★.
+export const GAME_COMMANDS = {
+    'Food': '/health',
+    'Charcoal': '/charcoal',
+    'Compost': '/compost',
+    'Arcane Powder': '/powder',
+    'Pet Snacks': '/snacks',
+    'Metal Parts': '/parts',
+    'Sigil Pieces': '/pieces',
+    'Research Points': '/points',
+    'Potion Mix': '/mix',
 };
+export const TRIBUTE_COMMANDS = { 'Forest': '/forest', 'Mountain': '/mountain', 'Ocean': '/ocean' };
 
 // Per-type valuation overrides. When a type has an `evaluate(item, listing)`
 // here, listings are sorted by that function's sortValue (lowest = best),
@@ -60,188 +67,14 @@ const TYPE_VALUATORS = {
             };
         },
     },
-    // Charcoal is converted from logs at the burner (1–8 charcoal per log).
-    // The rift-guild API exposes the log→charcoal recipe set, so this one
-    // uses the conv lookup directly; everything else below ships with a
-    // hardcoded yield map since the API doesn't currently expose them.
-    'Charcoal': {
-        thresholds: { good: 10.0, neutral: 15.0 },
-        yieldOf(item) { return getTypeConversions('Charcoal')?.[item.id] || 0; },
-        match(item) { return this.yieldOf(item) > 0; },
-        evaluate(item, listing) {
-            return buildConvChips(this, item, listing, {
-                unit: 'coal',
-                ratioUnit: 'g/coal',
-                ratioTitle: 'Gold per charcoal yielded after conversion (lower = better deal)',
-                valueTitle: (n, name) => `${name} converts to ${n} charcoal at the burner`,
-            });
-        },
-    },
-    // Compost — 8 fruits, hardcoded yields. Floor is 0.40 g/compost.
-    'Compost': {
-        thresholds: { good: 0.5, neutral: 1.0 },
-        yields: {
-            300: 20,  // Apple
-            301: 40,  // Grapes
-            302: 60,  // Cherry
-            303: 80,  // Green Apple
-            304: 100, // Blackcurrant
-            323: 120, // Raspberry
-            324: 140, // Blueberry
-            347: 160, // Banana
-        },
-        yieldOf(item) { return this.yields[item.id] || 0; },
-        match(item) { return this.yieldOf(item) > 0; },
-        evaluate(item, listing) {
-            return buildConvChips(this, item, listing, {
-                unit: 'compost',
-                ratioUnit: 'g/compost',
-                ratioTitle: 'Gold per compost yielded after conversion (lower = better deal)',
-                valueTitle: (n, name) => `${name} converts to ${n} compost at the composter`,
-            });
-        },
-    },
-    // Arcane Powder — 8 gems, hardcoded yields. Floor 2.40 g/powder.
-    'Arcane Powder': {
-        thresholds: { good: 2.5, neutral: 4.0 },
-        yields: {
-            30: 50,  31: 100, 32: 150, 33: 200,  // Ruby, Topaz, Emerald, Amethyst
-            35: 250, 34: 300, 36: 350, 37: 400,  // Citrine, Diamond, Moonstone, Onyx
-        },
-        yieldOf(item) { return this.yields[item.id] || 0; },
-        match(item) { return this.yieldOf(item) > 0; },
-        evaluate(item, listing) {
-            return buildConvChips(this, item, listing, {
-                unit: 'powder',
-                ratioUnit: 'g/powder',
-                ratioTitle: 'Gold per arcane powder yielded after conversion (lower = better deal)',
-                valueTitle: (n, name) => `${name} converts to ${n} arcane powder`,
-            });
-        },
-    },
-    // Pet Snacks — 8 raw fish, hardcoded yields. Floor varies by fish; high
-    // tier (King Crab 4.50 g/snack) is the better deal.
-    'Pet Snacks': {
-        thresholds: { good: 5.0, neutral: 8.0 },
-        yields: {
-            305: 1, 308: 2, 311: 3, 314: 4,  // Shrimp, Cod, Salmon, Bass
-            317: 5, 320: 6, 325: 7, 342: 8,  // Lobster, Swordfish, Shark, King Crab
-        },
-        yieldOf(item) { return this.yields[item.id] || 0; },
-        match(item) { return this.yieldOf(item) > 0; },
-        evaluate(item, listing) {
-            return buildConvChips(this, item, listing, {
-                unit: amount => `snack${amount === 1 ? '' : 's'}`,
-                ratioUnit: 'g/snack',
-                ratioTitle: 'Gold per pet snack yielded after conversion (lower = better deal)',
-                valueTitle: (n, name) => `${name} converts to ${n} pet snack${n === 1 ? '' : 's'}`,
-            });
-        },
-    },
-    // Sigil Pieces — 9 sigils, hardcoded yields. Floor 14.00 g/piece.
-    'Sigil Pieces': {
-        thresholds: { good: 21.0, neutral: 28.0 },
-        yields: {
-            1210: 2,  1211: 4,  1212: 6,   // Basic Power/Discovery/Wisdom
-            1213: 8,  1214: 10, 1215: 12,  // Regular Power/Discovery/Wisdom
-            1216: 14, 1217: 16, 1218: 16,  // Super Power/Discovery/Wisdom
-        },
-        yieldOf(item) { return this.yields[item.id] || 0; },
-        match(item) { return this.yieldOf(item) > 0; },
-        evaluate(item, listing) {
-            return buildConvChips(this, item, listing, {
-                unit: 'pieces',
-                ratioUnit: 'g/piece',
-                ratioTitle: 'Gold per sigil piece yielded after conversion (lower = better deal)',
-                valueTitle: (n, name) => `${name} breaks down into ${n} sigil pieces`,
-            });
-        },
-    },
-    // Research Points — 8 logbooks, hardcoded yields. Floor 4.00 g/point.
-    'Research Points': {
-        thresholds: { good: 6.0, neutral: 8.0 },
-        yields: {
-            1250: 1, 1251: 2, 1252: 3, 1253: 4,  // Beginner, Novice, Competent, Skilled
-            1254: 5, 1255: 6, 1256: 7, 1257: 8,  // Adept, Advanced, Expert, Elite
-        },
-        yieldOf(item) { return this.yields[item.id] || 0; },
-        match(item) { return this.yieldOf(item) > 0; },
-        evaluate(item, listing) {
-            return buildConvChips(this, item, listing, {
-                unit: amount => `point${amount === 1 ? '' : 's'}`,
-                ratioUnit: 'g/point',
-                ratioTitle: 'Gold per research point yielded after conversion (lower = better deal)',
-                valueTitle: (n, name) => `${name} converts to ${n} research point${n === 1 ? '' : 's'}`,
-            });
-        },
-    },
-    // Metal Parts — 136 smithed-gear sources. Floor is exactly 16 g/part for
-    // every source, so the yield can be derived: minMarketPrice / 16. Body
-    // pieces give 3 parts per tier, tools/other slots give 2 parts per tier.
-    'Metal Parts': {
-        thresholds: { good: 24.0, neutral: 32.0 },
-        yieldOf(item) {
-            if (!isSmithedGearItem(item)) return 0;
-            const mm = item.attributes?.MIN_MARKET_PRICE || 0;
-            return Math.round(mm / 16);
-        },
-        match(item) { return this.yieldOf(item) > 0; },
-        evaluate(item, listing) {
-            return buildConvChips(this, item, listing, {
-                unit: 'parts',
-                ratioUnit: 'g/part',
-                ratioTitle: 'Gold per metal part yielded after conversion (lower = better deal)',
-                valueTitle: (n, name) => `${name} converts to ${n} metal parts`,
-            });
-        },
-    },
-    // Potion Mix — every tradeable potion converts. Floor is exactly 4 g/mix,
-    // so yield can be derived from minMarketPrice. 6+4n in-game formula.
-    'Potion Mix': {
-        thresholds: { good: 6.0, neutral: 8.0 },
-        yieldOf(item) {
-            if (!isPotion(item)) return 0;
-            const mm = item.attributes?.MIN_MARKET_PRICE || 0;
-            const y = Math.round(mm / 4);
-            return y >= 6 ? y : 0;
-        },
-        match(item) { return this.yieldOf(item) > 0; },
-        evaluate(item, listing) {
-            return buildConvChips(this, item, listing, {
-                unit: 'mix',
-                ratioUnit: 'g/mix',
-                ratioTitle: 'Gold per potion mix yielded after conversion (lower = better deal)',
-                valueTitle: (n, name) => `${name} converts to ${n} potion mix`,
-            });
-        },
-    },
 };
 
-// Shared chip builder for every conversion-style valuator — every entry
-// computes the same `gold/yield-unit` ratio with the same chip layout.
-function buildConvChips(valuator, item, listing, cfg) {
-    const amount = valuator.yieldOf(item);
-    if (!amount) return null;
-    const gPer = listing.price / amount;
-    const unitLabel = typeof cfg.unit === 'function' ? cfg.unit(amount) : cfg.unit;
-    return {
-        sortValue: gPer,
-        ratioChip: {
-            text: `${gPer.toFixed(2)} ${cfg.ratioUnit}`,
-            className: thresholdClass(gPer, valuator.thresholds),
-            title: cfg.ratioTitle,
-        },
-        valueChip: {
-            text: `${amount} ${unitLabel}`,
-            title: cfg.valueTitle(amount, item.name),
-        },
-    };
-}
-
-// Smithed gear name pattern — used by the Metal Parts valuator. Always two
+// Smithed gear name pattern — used by the Mountain tribute. Always two
 // words (Tier + Slot); upgraded gear uses 3+ words (Superior / Exquisite /
 // Perfect prefix), so excluding non-2-word names skips upgrades cleanly.
-const METAL_TIERS = new Set(['Copper','Iron','Silver','Gold','Cobalt','Obsidian','Astral','Infernal']);
+// Tiers in order 1–10 (client v1.7.1a).
+const METAL_TIER_NAMES = ['Copper','Iron','Silver','Gold','Cobalt','Obsidian','Astral','Infernal','Sylvan','Glacial'];
+const METAL_TIERS = new Set(METAL_TIER_NAMES);
 const METAL_SLOTS = new Set([
     'Helmet','Body','Boots','Gloves','Shield',
     'Sword','Hammer','Pickaxe','Hatchet','Spear','Bow','Scythe','Boomerang',
@@ -252,48 +85,94 @@ function isSmithedGearItem(item) {
     if (parts.length !== 2) return false;
     return METAL_TIERS.has(parts[0]) && METAL_SLOTS.has(parts[1]);
 }
-
 // Tribute filters — group multiple item categories, no per-item value sort.
-const FLOWERS = new Set(['Daisy', 'Hyacinth', 'Lilac', 'Nemesia', 'Peony', 'Rose', 'Snapdragon', 'Tulip']);
-const VEGETABLES = new Set(['Carrot', 'Chilli', 'Corn', 'Onion', 'Potato', 'Pumpkin', 'Radish', 'Tomato']);
-const SMITHED_SKILLS = new Set(['Defense', 'OneHanded', 'TwoHanded', 'Ranged']);
+// Which items each region accepts is the client's own tribute list (v1.7.1a,
+// by technicalName). The name-pattern matchers below are only a fallback for
+// items without a technicalName.
+const BONES = ['MassiveFang','MassiveBone','GiantFang','GiantBone','LargeFang','LargeBone','MediumFang','MediumBone','Fang','Bone'];
+const TRIBUTE_ITEMS = {
+    'Forest': new Set([
+        ...BONES,
+        'ElderwoodLog','ShadowbarkLog','AncientLog','RedwoodLog','IronbarkLog','MahoganyLog','TeakLog','BirchLog','SpruceLog','PineLog',
+        ...['Ultimate','Mega','Divine','Super','','Basic'].flatMap(t => ['GatherYield','GatherExp','MultiCraft','CraftExp','CombatLoot','CombatExp'].map(k => `${t}${k}Potion`)),
+        ...['Divine','Super','','Basic'].flatMap(t => ['GatherLevel','CraftLevel','Health'].map(k => `${t}${k}Potion`)),
+        'Silverbeet','Parsnip','Chilli','Pumpkin','Corn','Tomato','Carrot','Onion','Radish','Potato',
+        'Cosmos','Verbena','Snapdragon','Nemesia','Hyacinth','Lilac','Daisy','Rose','Tulip','Peony',
+        'Logbook130','Logbook115','Logbook100','Logbook85','Logbook70','Logbook55','Logbook40','Logbook25','Logbook10','Logbook1',
+    ]),
+    'Mountain': new Set([
+        ...BONES,
+        ...METAL_TIER_NAMES.flatMap(t => [`${t}Ore`, `${t}Bar`]),
+        ...['Faestone','Celestine','Onyx','Moonstone','Diamond','Citrine','Amethyst','Emerald','Topaz','Ruby'].map(g => `${g}Crystal`),
+        ...METAL_TIER_NAMES.flatMap(t => [...METAL_SLOTS].map(slot => `${t}${slot}`)),
+    ]),
+    'Ocean': new Set([
+        ...BONES,
+        'EliteKey130','EliteKey115','EliteKey100','EliteKey85','EliteKey70','EliteKey55','EliteKey40','EliteKey25',
+        ...['Dragonfish','Marlin','KingCrab','Shark','Swordfish','Lobster','Bass','Salmon','Cod','Shrimp'].flatMap(f => [`Cooked${f}`, `${f}Pie`, `Raw${f}`]),
+        ...['Faestone','Celestine','Onyx','Moonstone','Diamond','Citrine','Amethyst','Emerald','Topaz','Ruby'].map(g => `${g}Essence`),
+        ...['Ultimate','Mega','Divine','Super','Regular','Basic'].flatMap(t => ['Wisdom','Discovery','Power'].map(k => `${t}${k}Sigil`)),
+    ]),
+};
+
+const FLOWERS = new Set(['Peony', 'Tulip', 'Rose', 'Daisy', 'Lilac', 'Hyacinth', 'Nemesia', 'Snapdragon', 'Verbena', 'Cosmos']);
+const VEGETABLES = new Set(['Potato', 'Radish', 'Onion', 'Carrot', 'Tomato', 'Corn', 'Pumpkin', 'Chilli', 'Parsnip', 'Silverbeet']);
 // Upgraded gear is prefixed with Superior/Exquisite/Perfect (e.g. "Superior Copper Helmet").
 // Runes also use quality prefixes (e.g. "Petty One-handed Rune"). Base smithed gear is
 // always a 2-word name like "Copper Helmet" — that's the simplest reliable check.
 
-const isBone = i => /(^| )(Bone|Bone Piece|Fang)( |$)/.test(i.name) || /^(Medium|Large|Giant) (Bone|Fang)$/.test(i.name);
-const isPotion = i => i.name.includes('Potion');
+const isBone = i => /(^| )(Bone|Bone Piece|Fang)( |$)/.test(i.name) || /^(Medium|Large|Giant|Massive) (Bone|Fang)$/.test(i.name);
+const isPotion = i => / Potion$/.test(i.name);
 const isFlower = i => FLOWERS.has(i.name);
 const isVegetable = i => VEGETABLES.has(i.name);
 const isLog = i => / Log$/.test(i.name);
-const isLogbook = i => i.name.includes('Logbook');
-// Smithed gear has a 2-word name with a known Tier + Slot — reuse the
-// Metal-Parts valuator's check so the two stay in sync. Doesn't depend on
-// the (now-numeric) item.skill field.
+const isLogbook = i => / Logbook$/.test(i.name);
 const isSmithed = i => isSmithedGearItem(i);
 const isBar = i => / Bar$/.test(i.name);
 const isOre = i => / Ore$/.test(i.name);
 const isCrystal = i => / Crystal$/.test(i.name);
-const isSigil = i => i.name.includes('Sigil') && !i.name.includes('Pieces');
+const isSigil = i => / Sigil$/.test(i.name);
 const isKey = i => / Key( \d+)?$/.test(i.name);
 const isEssence = i => / Essence$/.test(i.name);
 const isCookedFood = i => /^Cooked /.test(i.name) || / Pie$/.test(i.name);
 const isRawFish = i => /^Raw /.test(i.name);
 
+// Matcher: the client list when the item has a technicalName, else the
+// name-pattern fallback.
+function tributeMatcher(region, fallback) {
+    return i => (i?.technicalName ? TRIBUTE_ITEMS[region].has(i.technicalName) : fallback(i));
+}
+
+// Tribute item lists for the whole-market best list. They equal the game's own lists (v1.7.3 data `mb`, checked
+// item for item); the game values each item at its price, as buildTributeValuator does.
 const TRIBUTES = {
     'Forest': {
         desc: 'potions, flowers, vegetables, wood, logbooks, bones',
-        match: i => isPotion(i) || isFlower(i) || isVegetable(i) || isLog(i) || isLogbook(i) || isBone(i),
+        match: tributeMatcher('Forest', i => isPotion(i) || isFlower(i) || isVegetable(i) || isLog(i) || isLogbook(i) || isBone(i)),
     },
     'Mountain': {
         desc: 'smithed items (non-upgraded), bars, ore, crystals, bones',
-        match: i => isSmithed(i) || isBar(i) || isOre(i) || isCrystal(i) || isBone(i),
+        match: tributeMatcher('Mountain', i => isSmithed(i) || isBar(i) || isOre(i) || isCrystal(i) || isBone(i)),
     },
     'Ocean': {
         desc: 'sigils, keys, essences, food, raw fish, bones',
-        match: i => isSigil(i) || isKey(i) || isEssence(i) || isCookedFood(i) || isRawFish(i) || isBone(i),
+        match: tributeMatcher('Ocean', i => isSigil(i) || isKey(i) || isEssence(i) || isCookedFood(i) || isRawFish(i) || isBone(i)),
     },
 };
+
+// Search pattern for a list of items: exact names, against the name the game
+// searches (searchName when the item has one, e.g. "Ruby Gem").
+export function exactNamesPattern(items) {
+    return items
+        .map(i => i.searchName || i.name)
+        .filter(Boolean)
+        .map(n => `^${escapeRegex(n)}$`)
+        .join('|');
+}
+
+export function isTributeItem(region, item) {
+    return !!TRIBUTES[region]?.match(item);
+}
 
 // Tribute filters use the item's vendor sell price (`price` in the API)
 // as the per-item tribute value, since tributes generally scale with item
@@ -326,6 +205,8 @@ function buildTributeValuator(name) {
         },
     };
 }
+// Guild quest item: cheapest first, no chips (the buy plan marks the rows to buy from).
+const QUEST_VALUATOR = { evaluate: (item, listing) => ({ sortValue: listing.price }) };
 const TRIBUTE_VALUATORS = {
     'Forest': buildTributeValuator('Forest'),
     'Mountain': buildTributeValuator('Mountain'),
@@ -336,13 +217,13 @@ let activeTab = 'filter';
 let riftMode = 'highlight';
 let savedFilters = [];
 let currentFilter = { type: 'None', amount: 0, search: '', tribute: null };
-let conversionsCache = null; // { [targetItemId]: { [fromItemId]: amountPerInput } }
 let questCache = null; // { quests, resetAt, effectiveResetAt } — populated lazily
 
 export function initMarketFilter() {
-    savedFilters = readJSON(FILTERS_KEY, []);
+    savedFilters = migrateSavedFilters(readJSON(FILTERS_KEY, []));
     riftMode = readJSON(RIFT_MODE_KEY, 'highlight');
     currentFilter = { type: 'None', amount: 0, search: '', tribute: null, ...readJSON(CURRENT_KEY, {}) };
+    if (!TYPE_VALUATORS[currentFilter.type]) currentFilter.type = 'None';
 
     loadRiftMembers().catch(e => console.warn('[RiftScript] member load failed:', e));
 
@@ -353,6 +234,11 @@ export function initMarketFilter() {
     events.on('rift-members-loaded', () => {
         renderPanel();
         triggerMarketReader();
+    });
+    // The game answered with fresh guild data (Guild page opened, items
+    // given): refresh the Guild tab if it is showing.
+    events.on('guild-data', () => {
+        if (events.last('page')?.type === 'market') loadQuestsAndRender();
     });
     // Allow external features (e.g. guild quest panel) to set the search.
     events.on('market-filter-search', ({ search }) => {
@@ -369,6 +255,28 @@ export function initMarketFilter() {
     window.addEventListener('resize', handleResize);
 }
 
+// The game command a filter stands for (Food / a tribute / a cost-per-use type), or null.
+export function gameCommandFor(filter) {
+    if (filter?.tribute) return TRIBUTE_COMMANDS[filter.tribute] || null;
+    return (filter?.type && GAME_COMMANDS[filter.type]) || null;
+}
+
+// Saved filters of the types the game now sorts itself become a saved search for the game's own command
+// (e.g. "/charcoal", "/health", "/forest"), so they keep working from the Saved tab.
+export function migrateSavedFilters(list) {
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    let changed = false;
+    for (const f of list) {
+        const cmd = gameCommandFor(f);
+        const entry = cmd ? { key: `search:${cmd}`, search: cmd } : f;
+        if (cmd) changed = true;
+        if (entry && !out.some(x => x.key === entry.key)) out.push(entry);
+    }
+    if (changed) writeJSON(FILTERS_KEY, out);
+    return out;
+}
+
 function isQuestCacheStale() {
     return !!questCache?.effectiveResetAt && Date.now() >= questCache.effectiveResetAt;
 }
@@ -382,72 +290,80 @@ function onPage(page) {
     // Don't wipe on sub-tab clicks or re-emits, which would clobber the
     // user's live search / amount inputs mid-typing.
     if (!wasMarket) {
-        currentFilter = { type: 'None', amount: 0, search: '', tribute: null };
-        writeJSON(CURRENT_KEY, currentFilter);
-        setMarketSearch('');
+        const back = takeReturnState();
+        if (back) {
+            // Back from the Guild page round trip: keep what the player had picked.
+            currentFilter = { type: 'None', amount: 0, search: '', tribute: null, ...back.filter };
+            activeTab = back.tab || activeTab;
+            writeJSON(CURRENT_KEY, currentFilter);
+            whenSearchReady(() => applyFilter({}));
+        } else {
+            currentFilter = { type: 'None', amount: 0, search: '', tribute: null };
+            writeJSON(CURRENT_KEY, currentFilter);
+            setMarketSearch('');
+        }
     }
     retryAfter(ensurePanel);
     // Pre-fetch guild quests so the tab count shows up immediately
     loadQuestsAndRender();
 }
 
-// ─── Conversion mappings (lazy, memoized) ───────────────────
-
-function getConversions() {
-    if (conversionsCache || !data.ready) return conversionsCache;
-    const map = {};
-    for (const drop of data.drops.list) {
-        const action = data.actions.byId[drop.action];
-        if (!action || action.type !== 'CONVERSION') continue;
-        const ings = data.ingredients.byAction[drop.action];
-        if (!ings || !ings.length) continue;
-        const fromItemId = ings[0].item;
-        if (!map[drop.item]) map[drop.item] = {};
-        map[drop.item][fromItemId] = drop.amount;
-    }
-    conversionsCache = map;
-    return map;
-}
-
-function getTargetItemId(typeKey) {
-    const targetName = TYPE_TO_ITEM_NAME[typeKey];
-    if (!targetName) return null;
-    return data.items?.byName?.[targetName]?.id ?? null;
-}
-
-function getTypeConversions(typeKey) {
-    const targetId = getTargetItemId(typeKey);
-    if (targetId == null) return null;
-    const conv = getConversions();
-    return conv?.[targetId] || null;
-}
-
-// Resolve which items belong to a Best-deal type. Prefers the valuator's own
-// match() when defined (attribute-based, e.g. Food → HEAL > 0), then falls
-// back to the conversion-target lookup. Returns an array of items, or null
-// when neither path resolves.
+// Items that belong to a Best-deal type (the valuator's match(), e.g. Food → HEAL > 0), or null.
 function getTypeMatchingItems(typeKey) {
     const valuator = TYPE_VALUATORS[typeKey];
-    if (valuator?.match && data.items?.list) {
-        const items = data.items.list.filter(i => valuator.match(i));
-        if (items.length) return items;
-    }
-    const conv = getTypeConversions(typeKey);
-    if (conv) {
-        return Object.keys(conv)
-            .map(id => data.items.byId[id])
-            .filter(Boolean);
-    }
-    return null;
+    if (!valuator?.match || !data.items?.list) return null;
+    const items = data.items.list.filter(i => valuator.match(i));
+    return items.length ? items : null;
 }
 
-// Same idea for tributes: filter the item list through the tribute's match
-// predicate so applyFilter can type the names into the game's search box.
-function getTributeMatchingItems(tributeKey) {
-    const tribute = TRIBUTES[tributeKey];
-    if (!tribute?.match || !data.items?.list) return null;
-    return data.items.list.filter(i => tribute.match(i));
+// What a filter types into the game's search box: the game's command for Food and the tributes, the exact item
+// name for a guild quest (null when none is active or the item can't be resolved yet).
+export function searchPatternFor(filter) {
+    if (filter?.quest?.itemId != null) {
+        const item = data.items?.byId?.[filter.quest.itemId];
+        return item ? exactNamesPattern([item]) : null;
+    }
+    return gameCommandFor(filter);
 }
+
+export const FILTER_TYPES = Object.keys(TYPE_VALUATORS);
+export const TRIBUTE_REGIONS = Object.keys(TRIBUTES);
+export { getTypeMatchingItems };
+
+// The per-unit measure of a Best-deal type or tribute as { key, match(item),
+// evaluate(item, listing) } — the same items and sort value the filter uses
+// on the rendered rows (used for the whole-market ranking). Null when no
+// filter is active or its items can't be resolved yet.
+export function filterValuator(filter) {
+    if (filter?.tribute && TRIBUTES[filter.tribute]) {
+        const tribute = TRIBUTES[filter.tribute];
+        const valuator = TRIBUTE_VALUATORS[filter.tribute];
+        return {
+            key: `tribute:${filter.tribute}`,
+            match: item => !!tribute.match(item),
+            evaluate: (item, listing) => valuator.evaluate(item, listing),
+        };
+    }
+    if (!filter?.type || filter.type === 'None') return null;
+    const valuator = TYPE_VALUATORS[filter.type];
+    const items = getTypeMatchingItems(filter.type);
+    if (!valuator || !items?.length) return null;
+    const allowed = new Set(items.map(i => i.id));
+    return {
+        key: `type:${filter.type}`,
+        match: item => allowed.has(item.id),
+        evaluate: (item, listing) => valuator.evaluate(item, listing),
+    };
+}
+
+// Every Best-deal type and tribute as { key, valuator } (dropdown summaries).
+function allFilterValuators() {
+    return [
+        ...FILTER_TYPES.map(type => filterValuator({ type })),
+        ...TRIBUTE_REGIONS.map(tribute => filterValuator({ tribute })),
+    ].filter(Boolean).map(v => ({ key: v.key, valuator: v }));
+}
+
 
 
 // ─── Panel ──────────────────────────────────────────────────
@@ -519,13 +435,10 @@ function renderPanel() {
             if (val === 'None') {
                 applyFilter({ type: 'None', tribute: null, search: '', amount: 0 });
             } else if (val.startsWith('tribute:')) {
-                applyFilter({ tribute: val.slice('tribute:'.length) });
+                applyFilter({ tribute: val.slice('tribute:'.length), amount: 0 });
             } else if (val.startsWith('type:')) {
-                applyFilter({ type: val.slice('type:'.length), search: '', tribute: null });
+                applyFilter({ type: val.slice('type:'.length), search: '', tribute: null, amount: 0 });
             }
-        });
-        $panel.find('.rs-mp-amount').on('change', function() {
-            applyFilter({ amount: +$(this).val() || 0 });
         });
         $panel.find('.rs-mp-rift-mode').on('change', function() {
             riftMode = $(this).val();
@@ -544,11 +457,24 @@ function renderPanel() {
         });
         $panel.find('.rs-mp-save').on('click', saveCurrentFilter);
         $panel.find('.rs-mp-clear').on('click', clearFilter);
+        const valuator = filterValuator(currentFilter);
+        if (valuator) {
+            bindBestValues($panel, {
+                key: valuator.key,
+                valuator,
+                // Only types the item's name into the game's search box; the
+                // active filter stays on (its chips and sort still apply).
+                onPick: item => {
+                    setMarketSearch(exactNamesPattern([item]));
+                    triggerMarketReader();
+                },
+                onShowAll: () => applyFilter({}),
+                rerender: renderPanel,
+            });
+        }
+        bindQuestRows($panel.find('.rs-bv-quests'));
     } else if (activeTab === 'guild') {
-        $panel.find('.rs-gq-quest').on('click', function() {
-            const search = $(this).attr('data-search');
-            if (search) applyFilter({ type: 'None', tribute: null, search });
-        });
+        bindQuestRows($panel);
         // Refresh whenever the cached data is from a previous reset window
         if (!questCache || isQuestCacheStale()) loadQuestsAndRender();
     } else {
@@ -600,10 +526,10 @@ function renderPanel() {
     $panel.find('.rs-mp-tab').on('click', function() {
         activeTab = $(this).data('tab');
         renderPanel();
-        // Opening the Guild tab triggers a fresh getGuild fetch — the in-game
-        // quest progress can change at any moment, so showing 5-minute-old
-        // cached numbers would be misleading right before a purchase.
-        if (activeTab === 'guild') loadQuestsAndRender({ force: true });
+        // The Guild tab shows the game's own last guild answer (Guild page
+        // visit or contribution); a getGuild of our own is only sent when
+        // nothing is newer than the last daily reset (see guildQuests.js).
+        if (activeTab === 'guild') loadQuestsAndRender();
     });
 }
 
@@ -612,18 +538,31 @@ function renderFilterTab(memberCountLabel) {
         ? `tribute:${currentFilter.tribute}`
         : (currentFilter.type && currentFilter.type !== 'None' ? `type:${currentFilter.type}` : 'None');
 
-    const presetOptions = Object.keys(TYPE_TO_ITEM_NAME)
-        .map(t => `<option value="type:${t}" ${currentValue === `type:${t}` ? 'selected' : ''}>${t}</option>`)
+    // Cheapest per-unit value across the whole market, next to each option.
+    const cheapest = cheapestLabels(allFilterValuators());
+    const withCheapest = (label, key) => (cheapest[key] ? `${label} · ${escapeHtml(cheapest[key])}` : label);
+    const presetOptions = FILTER_TYPES
+        .map(t => `<option value="type:${t}" ${currentValue === `type:${t}` ? 'selected' : ''}>${withCheapest(t, `type:${t}`)}</option>`)
         .join('');
     const tributeOptions = Object.entries(TRIBUTES)
-        .map(([name, t]) => `<option value="tribute:${name}" ${currentValue === `tribute:${name}` ? 'selected' : ''}>${name} tribute</option>`)
+        .map(([name, t]) => `<option value="tribute:${name}" ${currentValue === `tribute:${name}` ? 'selected' : ''}>${withCheapest(`${name} tribute`, `tribute:${name}`)}</option>`)
         .join('');
 
     const tributeHint = currentFilter.tribute
         ? `<div class="rs-mp-hint-row">${TRIBUTES[currentFilter.tribute].desc}</div>`
         : '';
+    const valuator = filterValuator(currentFilter);
+    const bestHtml = valuator
+        ? renderBestValues({
+            key: valuator.key,
+            valuator,
+            currentSearch: getMarketSearchValue(),
+            patternOf: item => exactNamesPattern([item]),
+        })
+        : '';
 
     return `
+        ${renderActiveQuestPlan()}
         <div class="rs-mp-row">
             <div class="rs-mp-label">Filter</div>
             <select class="rs-mp-type rs-mp-select">
@@ -633,10 +572,8 @@ function renderFilterTab(memberCountLabel) {
             </select>
         </div>
         ${tributeHint}
-        <div class="rs-mp-row">
-            <div class="rs-mp-label">Show best (amount)</div>
-            <input type="number" min="0" class="rs-mp-amount rs-mp-input" value="${currentFilter.amount || ''}" placeholder="all">
-        </div>
+        <div class="rs-mp-hint-row">The game sorts Food (<b>/health</b>), the tributes (<b>/forest</b>, <b>/mountain</b>, <b>/ocean</b>), charcoal, metal parts and the other cost-per-use items itself: type <b>/</b> in the market search (Buy tab). Picking one here types it for you and lists the best across the whole market.</div>
+        ${bestHtml}
         <div class="rs-mp-divider"></div>
         <div class="rs-mp-row">
             <div class="rs-mp-label">Rift members</div>
@@ -655,7 +592,172 @@ function renderFilterTab(memberCountLabel) {
             <button class="rs-mp-btn rs-mp-save">Save current filter</button>
             <button class="rs-mp-btn rs-mp-btn-warning rs-mp-clear">Clear filter</button>
         </div>
+        ${renderFilterTabQuests()}
     `;
+}
+
+// Open guild quests, compact, at the bottom of the Filter tab (same rows and
+// click as the Guild tab). Nothing when there are none or no data yet.
+function renderFilterTabQuests() {
+    const quests = questCache?.quests;
+    if (!quests?.length) return '';
+    const resetIn = questCache.effectiveResetAt
+        ? formatTimeRemaining(questCache.effectiveResetAt - Date.now())
+        : '';
+    return renderFilterQuests({ rowsHtml: questFreshnessHtml() + questRowsHtml(quests), count: quests.length, resetIn });
+}
+
+function questRowsHtml(quests) {
+    injectQuestPlanCss();
+    const cap = getCapturedListings();
+    const activeId = currentFilter.quest?.itemId != null ? String(currentFilter.quest.itemId) : null;
+    return quests.map(q => {
+        const remaining = Math.max(0, (q.amount || 0) - (q.contributed || 0));
+        const itemName = q.itemName || `#${q.itemId}`;
+        const cheapest = cap?.listings?.length && remaining
+            ? buyPlan(cap.listings, { itemId: q.itemId, needed: remaining, ownName: ownName() }).cheapest
+            : null;
+        const from = cheapest != null ? `<span class="rs-gq-from">from ${formatNumber(cheapest)}</span>` : '';
+        const active = activeId != null && String(q.itemId) === activeId;
+        return `
+            <button class="rs-gq-quest${active ? ' rs-gq-active' : ''}" data-item-id="${escapeAttr(String(q.itemId))}" data-search="${escapeAttr(itemName)}"
+                title="${active ? 'Click again to clear' : `Show the cheapest ${escapeAttr(itemName)} on the market`}">
+                <span class="rs-gq-name">${escapeHtml(itemName)}${from}</span>
+                <span class="rs-gq-need">${formatNumber(remaining)} left</span>
+            </button>
+        `;
+    }).join('');
+}
+
+// ─── Guild quest buy plan ───────────────────────────────────
+
+const QUEST_STALE_MS = 5 * 60_000;
+const RETURN_KEY = 'riftscript-market-return';
+const ownName = () => getCachedUser()?.user?.displayName || null;
+let lastMarketData = null;
+let lastPlanSig = '';
+let refreshing = false;
+
+// What is still needed for a quest item: the latest guild data, else what it was when picked.
+function questNeeded(q) {
+    const live = questCache?.quests?.find(x => String(x.itemId) === String(q.itemId));
+    return live ? Math.max(0, (live.amount || 0) - (live.contributed || 0)) : (q.needed || 0);
+}
+
+// { plan, source: 'market' | 'rows', time } for the picked quest: the whole market when the game's market
+// answer was seen, else the rows the page shows (Buy tab).
+function activeQuestPlan() {
+    const q = currentFilter.quest;
+    if (!q) return null;
+    const needed = questNeeded(q);
+    const cap = getCapturedListings();
+    if (cap?.listings?.length) {
+        return { needed, source: 'market', time: cap.time, plan: buyPlan(cap.listings, { itemId: q.itemId, needed, ownName: ownName() }) };
+    }
+    const rows = lastMarketData?.type === 'SELL' ? lastMarketData.listings : [];
+    return { needed, source: 'rows', time: 0, plan: buyPlan(rows, { itemId: q.itemId, needed, ownName: ownName() }) };
+}
+
+function renderActiveQuestPlan() {
+    const q = currentFilter.quest;
+    if (!q) return '';
+    injectQuestPlanCss();
+    const p = activeQuestPlan();
+    const ms = p.time ? Date.now() - p.time : 0;
+    const dataAge = !p.time ? '' : ms < 60_000 ? 'just now' : `${formatTimeRemaining(ms)} ago`;
+    return renderQuestPlan({ name: q.name, image: q.image, needed: p.needed }, p.plan, { source: p.source, dataAge });
+}
+
+// Marks the rows the plan buys from ("buy N"); the quest filter already sorts them cheapest first.
+function markQuestPlan(kept) {
+    const p = activeQuestPlan();
+    if (!p) return;
+    const take = new Map();
+    for (const st of p.plan.steps) take.set(stepKey(st.seller, st.price, st.amount), st.take);
+    for (const l of kept) {
+        const n = take.get(stepKey(l.seller, l.price, l.amount));
+        if (!n) continue;
+        take.delete(stepKey(l.seller, l.price, l.amount));
+        addChip(l.element, 'rs-value-chip', { text: `buy ${formatNumber(n)}`, className: 'rs-qp-buy-chip', title: 'Part of the cheapest way to fill this guild quest' });
+    }
+}
+
+function pickQuest(itemId) {
+    const q = questCache?.quests?.find(x => String(x.itemId) === String(itemId));
+    const item = data.items?.byId?.[itemId] || (q?.itemName && data.items?.byName?.[q.itemName]);
+    if (!item) {
+        if (q?.itemName) applyFilter({ type: 'None', tribute: null, search: q.itemName });
+        return;
+    }
+    if (currentFilter.quest && String(currentFilter.quest.itemId) === String(item.id)) {
+        clearFilter();
+        return;
+    }
+    activeTab = 'filter';
+    const needed = q ? Math.max(0, (q.amount || 0) - (q.contributed || 0)) : 0;
+    applyFilter({ type: 'None', tribute: null, search: '', quest: { itemId: item.id, name: item.name, image: item.image, needed } });
+}
+
+function questDataStale() {
+    return !questCache?.time || Date.now() - questCache.time > QUEST_STALE_MS;
+}
+
+function questFreshnessHtml() {
+    if (!questDataStale()) return '';
+    const age = questCache?.time ? `${formatTimeRemaining(Date.now() - questCache.time)} old` : 'not loaded yet';
+    const canNav = !!document.querySelector('nav-component button[routerlink="/guild"]');
+    return `<div class="rs-mp-row rs-gq-fresh">
+        <span class="rs-mp-hint">Quest data is ${escapeHtml(age)}.</span>
+        ${canNav ? `<button class="rs-mp-btn rs-gq-refresh" title="Opens the Guild page so the game loads the latest quests, then comes back here">${refreshing ? 'Updating…' : 'Update'}</button>` : ''}
+    </div>`;
+}
+
+// Opens the game's Guild page (the game loads the guild there, quests included) and comes back to the market
+// as soon as that answer is in (or after 8 s). Only runs on the player's click.
+function refreshViaGuildPage() {
+    if (refreshing) return;
+    const guildBtn = document.querySelector('nav-component button[routerlink="/guild"]');
+    if (!guildBtn) return;
+    refreshing = true;
+    try { sessionStorage.setItem(RETURN_KEY, JSON.stringify({ filter: currentFilter, tab: activeTab, at: Date.now() })); } catch (e) { /* noop */ }
+    const started = Date.now();
+    let done = false;
+    const back = () => {
+        if (done) return;
+        done = true;
+        refreshing = false;
+        clearTimeout(timer);
+        // Only when the player is still on the Guild page (they may have gone elsewhere meanwhile).
+        if (events.last('page')?.type !== 'guild') { takeReturnState(); return; }
+        const marketBtn = document.querySelector('nav-component button[routerlink="/market"]');
+        if (marketBtn) marketBtn.click();
+        else takeReturnState();
+    };
+    events.on('guild-data', (d) => { if (!done && (d?.time || 0) >= started) setTimeout(back, 300); });
+    const timer = setTimeout(back, 8000);
+    guildBtn.click();
+}
+
+function takeReturnState() {
+    let saved = null;
+    try {
+        saved = JSON.parse(sessionStorage.getItem(RETURN_KEY) || 'null');
+        sessionStorage.removeItem(RETURN_KEY);
+    } catch (e) { /* noop */ }
+    return saved && Date.now() - (saved.at || 0) < 30_000 ? saved : null;
+}
+
+function whenSearchReady(fn, tries = 0) {
+    if ($('market-listings-component .search > input').length) return void fn();
+    if (tries < 25) setTimeout(() => whenSearchReady(fn, tries + 1), 200);
+}
+
+function bindQuestRows($panel) {
+    $panel.find('.rs-gq-quest').on('click', function() {
+        const id = $(this).attr('data-item-id');
+        if (id) pickQuest(id);
+    });
+    $panel.find('.rs-gq-refresh').on('click', refreshViaGuildPage);
 }
 
 function renderSavedTab() {
@@ -672,12 +774,15 @@ function renderSavedTab() {
 }
 
 function renderGuildTab() {
-    // Reminder: contribution data is only refreshed when the game's own guild
-    // page is opened (or when this tab is opened — that also forces a fetch).
-    // Tell users so they don't buy stuff against stale "left" amounts.
+    // Contribution data is only as fresh as the game's last guild answer
+    // (the in-game Guild page or a contribution). Say when that was so users
+    // don't buy against stale "left" amounts.
+    const asOf = questCache?.time
+        ? ` (as of ${escapeHtml(new Date(questCache.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))})`
+        : '';
     const notice = `<div class="rs-mp-hint-row" style="font-style:normal;color:#fbbf24">
-        Tip: open the in-game <b>Guild → Quests</b> page once before buying,
-        so this list reflects the latest contributions.
+        Quest progress${asOf} updates when you open the in-game <b>Guild → Quests</b> page;
+        open it before buying so this list reflects the latest contributions.
     </div>`;
     if (!questCache) {
         return `${notice}<div class="rs-mp-empty">Loading guild quests…</div>`;
@@ -689,21 +794,11 @@ function renderGuildTab() {
     if (!quests.length) {
         return `${notice}${timerHtml}<div class="rs-mp-empty">No open guild quests right now.</div>`;
     }
-    const rows = quests.map(q => {
-        const remaining = Math.max(0, (q.amount || 0) - (q.contributed || 0));
-        const itemName = q.itemName || `#${q.itemId}`;
-        return `
-            <button class="rs-gq-quest" data-search="${escapeAttr(itemName)}" title="Filter market for ${escapeAttr(itemName)}">
-                <span class="rs-gq-name">${escapeHtml(itemName)}</span>
-                <span class="rs-gq-need">${formatNumber(remaining)} left</span>
-            </button>
-        `;
-    }).join('');
-    return `${notice}${timerHtml}<div class="rs-gq-list">${rows}</div>`;
+    return `${notice}${timerHtml}${questFreshnessHtml()}<div class="rs-gq-list">${questRowsHtml(quests)}</div>`;
 }
 
-async function loadQuestsAndRender({ force = false } = {}) {
-    const result = await getGuildQuests({ force });
+async function loadQuestsAndRender() {
+    const result = await getGuildQuests();
     if (!result) return;
     // The server's reset time-of-day is constant; compute the next occurrence
     // locally so the countdown is always accurate regardless of API lag.
@@ -719,10 +814,13 @@ async function loadQuestsAndRender({ force = false } = {}) {
 }
 
 function filterLabel(f) {
-    if (f.tribute) return f.amount ? `Best ${f.amount} ${f.tribute} tribute` : `${f.tribute} tribute`;
-    if (f.type && f.type !== 'None') {
-        return f.amount ? `Best ${f.amount} ${f.type}` : f.type;
-    }
+    if (f.quest) return `Quest: ${f.quest.name}`;
+    if (f.tribute) return `${f.tribute} tribute`;
+    if (f.type && f.type !== 'None') return f.type;
+    const tribute = Object.entries(TRIBUTE_COMMANDS).find(([, cmd]) => cmd === f.search);
+    if (tribute) return `${tribute[0]} tribute (game sort)`;
+    const game = Object.entries(GAME_COMMANDS).find(([, cmd]) => cmd === f.search);
+    if (game) return `${game[0]} (game sort)`;
     return f.search || '(empty)';
 }
 
@@ -734,26 +832,16 @@ function applyFilter(patch) {
     // decide whether to keep them.
     if (patch.type && patch.type !== 'None') patch.tribute = null;
     if (patch.tribute && !('type' in patch)) patch.type = 'None';
+    if (!('quest' in patch) && ('type' in patch || 'tribute' in patch || 'search' in patch)) patch.quest = null;
     Object.assign(currentFilter, patch);
     writeJSON(CURRENT_KEY, currentFilter);
 
-    // Update the in-game search box to match the active filter. Tributes
-    // skip the regex injection — Mountain (~160 alternatives) crashes the
-    // game's filter on switch, and Ocean's ~1000-char regex of explicit
-    // names empties the listings entirely. v1.6.12 tried both and both
-    // re-broke (see commit history). Client-side hide is the safe path.
-    if (currentFilter.tribute && TRIBUTES[currentFilter.tribute]) {
-        setMarketSearch('');
-    } else if (currentFilter.type && currentFilter.type !== 'None') {
-        const items = getTypeMatchingItems(currentFilter.type);
-        if (items?.length) {
-            const names = items
-                .map(i => i.name)
-                .filter(Boolean)
-                .map(n => `^${escapeRegex(n)}`)
-                .join('|');
-            setMarketSearch(names);
-        }
+    // Update the in-game search box to match the active filter: the game's own
+    // command for Food / a tribute (the game filters and sorts those rows), the
+    // exact item name for a guild quest.
+    const pattern = searchPatternFor(currentFilter);
+    if (pattern) {
+        setMarketSearch(pattern);
     } else if (currentFilter.search) {
         setMarketSearch(currentFilter.search);
     }
@@ -772,12 +860,13 @@ function clearFilter() {
 
 function saveCurrentFilter() {
     let key, entry;
-    if (currentFilter.tribute) {
-        key = `tribute:${currentFilter.tribute}:${currentFilter.amount || 0}`;
-        entry = { key, tribute: currentFilter.tribute, amount: currentFilter.amount || 0 };
-    } else if (currentFilter.type && currentFilter.type !== 'None') {
-        key = `type:${currentFilter.type}:${currentFilter.amount || 0}`;
-        entry = { key, type: currentFilter.type, amount: currentFilter.amount || 0 };
+    const cmd = gameCommandFor(currentFilter);
+    if (cmd) {
+        key = `search:${cmd}`;
+        entry = { key, search: cmd };
+    } else if (currentFilter.quest) {
+        key = `search:${currentFilter.quest.name}`;
+        entry = { key, search: currentFilter.quest.name };
     } else {
         const search = getMarketSearchValue();
         if (!search) return;
@@ -800,10 +889,12 @@ function removeSavedFilter(key) {
 function applySavedFilter(key) {
     const f = savedFilters.find(x => x.key === key);
     if (!f) return;
-    if (f.tribute) {
-        applyFilter({ tribute: f.tribute, amount: f.amount || 0 });
-    } else if (f.type) {
-        applyFilter({ type: f.type, amount: f.amount || 0, search: '', tribute: null });
+    const tribute = Object.entries(TRIBUTE_COMMANDS).find(([, cmd]) => cmd === f.search)?.[0];
+    const type = f.search === GAME_COMMANDS.Food ? 'Food' : null;
+    if (f.tribute || tribute) {
+        applyFilter({ tribute: f.tribute || tribute, amount: 0, search: '' });
+    } else if (f.type || type) {
+        applyFilter({ type: f.type || type, amount: 0, search: '', tribute: null });
     } else {
         applyFilter({ type: 'None', amount: 0, search: f.search || '', tribute: null });
     }
@@ -813,6 +904,9 @@ function applySavedFilter(key) {
 
 function applyToListings(marketData) {
     if (!marketData?.listings) return;
+    // New market data from the game (page opened, after a buy / edit):
+    // redraw the whole-market best list and the dropdown summaries.
+    if (activeTab === 'filter' && bestValuesOutdated()) renderPanel();
     const memberCount = getMemberCount();
     const isOwnTab = marketData.type === 'OWN';
 
@@ -820,17 +914,18 @@ function applyToListings(marketData) {
     for (const l of marketData.listings) clearListingDecor(l.element);
     if (isOwnTab) return;
 
+    // Food and the tributes: the game's own command filters and sorts the rows (searchPatternFor), nothing to hide here.
     let kept = marketData.listings;
-    const tributeMatcher = currentFilter.tribute && TRIBUTES[currentFilter.tribute]?.match;
-    if (tributeMatcher) {
-        kept = filterByMembership(marketData, item => tributeMatcher(item));
-    }
-    const typeActive = currentFilter.type && currentFilter.type !== 'None';
-    if (typeActive) {
-        const items = getTypeMatchingItems(currentFilter.type);
-        if (items?.length) {
-            const allowed = new Set(items.map(i => i.id));
-            kept = filterByMembership(marketData, (_, listing) => allowed.has(listing.item));
+
+    lastMarketData = marketData;
+    if (currentFilter.quest) {
+        const id = String(currentFilter.quest.itemId);
+        kept = filterByMembership(marketData, (_, listing) => String(listing.item) === id);
+        markQuestPlan(kept);
+        // Without the game's market answer the plan comes from these rows: keep the panel in step with them.
+        if (activeTab === 'filter' && !getCapturedListings()) {
+            const sig = JSON.stringify(activeQuestPlan()?.plan?.steps || []);
+            if (sig !== lastPlanSig) { lastPlanSig = sig; renderPanel(); }
         }
     }
 
@@ -841,8 +936,7 @@ function applyToListings(marketData) {
 // Decorates kept listings with value + ratio chips, hides the rest, reorders by sort value,
 // and returns the kept listings (possibly empty).
 function filterByMembership(marketData, match) {
-    const valuator = TYPE_VALUATORS[currentFilter.type]
-        || TRIBUTE_VALUATORS[currentFilter.tribute];
+    const valuator = currentFilter.quest ? QUEST_VALUATOR : null;
     const matching = [];
     for (const l of marketData.listings) {
         const item = data.items?.byId?.[l.item];
@@ -876,9 +970,7 @@ function filterByMembership(marketData, match) {
     const dir = marketData.type === 'BUY' ? -1 : 1;
     matching.sort((a, b) => dir * (a._sort - b._sort));
 
-    const limited = currentFilter.amount > 0
-        ? matching.slice(0, currentFilter.amount)
-        : matching;
+    const limited = matching;
     const keepSet = new Set(limited);
 
     for (const l of marketData.listings) {

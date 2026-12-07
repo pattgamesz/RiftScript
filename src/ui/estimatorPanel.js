@@ -5,7 +5,7 @@ import * as settings from '../core/settings.js';
 import { formatNumber, secondsToDuration } from '../core/util.js';
 import { calcGoalTime } from '../features/estimator.js';
 import { isLinked, setTimer } from '../features/discord.js';
-import { getInsatiableTomeLevel, setInsatiableTomeLevel } from '../features/tomeDetector.js';
+import { getInsatiableTomeLevel, setInsatiableTomeLevel, MAX_LEVEL as TOME_MAX_LEVEL } from '../features/tomeDetector.js';
 import { data } from '../game/data.js';
 
 const PANEL_ID = 'riftscript-estimator';
@@ -46,12 +46,41 @@ function saveCustomPrice(itemId, price) {
     storage.save('custom-prices', customPrices);
 }
 
+// Price used for a row: your own override, else the estimator's value
+// (market lowest from your last market visit, else NPC sell price). The
+// static minMarketPrice floor is never used as a price.
 function getPrice(itemId, fallback) {
     if (customPrices[itemId] !== undefined) return customPrices[itemId];
     if (fallback != null) return fallback;
-    const item = data.items?.byId[itemId];
-    return item?.attributes?.MIN_MARKET_PRICE || item?.attributes?.SELL_PRICE || 0;
+    return data.items?.byId[itemId]?.attributes?.SELL_PRICE || 0;
 }
+
+const PRICE_SOURCE_LABEL = {
+    custom: 'your price',
+    market: 'market',
+    npc: 'NPC price',
+    none: 'no price',
+};
+
+function priceSourceOf(itemId, source) {
+    if (customPrices[itemId] !== undefined) return 'custom';
+    return source || 'npc';
+}
+
+function priceTitle(src) {
+    if (src === 'custom') return 'Your own price (edit to change)';
+    if (src === 'market') return 'Lowest sell listing from your last market visit (within 24 h)';
+    if (src === 'npc') return 'NPC sell price — open the market once to use current market prices';
+    return 'No price known';
+}
+
+// Where the estimate's per-hour numbers come from (estimator.js header).
+const NUMBERS_SOURCE = {
+    formulas: { label: 'game formulas', title: "Computed with the game's own formulas from your player data" },
+    'formulas+speed': { label: 'game formulas', title: "XP from the game's own formulas; actions from the base speed" },
+    tab: { label: 'Estimates tab', title: "Read from the game's Estimates tab" },
+    speed: { label: 'base speed', title: 'Base action speed only — open the Estimates tab for exact numbers' },
+};
 
 export function initEstimatorPanel() {
     loadCustomPrices();
@@ -94,7 +123,7 @@ function createPanel(est) {
                 <button type="button" class="rs-tab" data-tab="items" ${activeTab === 'items' ? 'disabled' : ''}><div>Items</div></button>
             </div>
             <div class="rs-tab-content ${activeTab !== 'action' ? 'rs-hidden' : ''}" data-tab="action">
-                <div class="rs-row"><span class="rs-icon">⭐</span><span class="rs-label">Exp/hour</span><span class="rs-value" data-field="xpPerHour"></span></div>
+                <div class="rs-row"><span class="rs-icon">⭐</span><span class="rs-label">Exp/hour</span><span class="rs-value"><span data-field="xpPerHour"></span><span class="rs-extra" data-field="xpSource"></span></span></div>
                 <div class="rs-row">
                     <span class="rs-icon">🏁</span><span class="rs-label">Finished</span>
                     <span class="rs-mid">${isLinked() ? '<button class="rs-timer-btn" title="Set Discord timer">⏰</button>' : ''}</span>
@@ -199,6 +228,10 @@ function updateValues(est) {
 
     // Overview
     p.find('[data-field="xpPerHour"]').text(formatNumber(est.xpPerHour));
+    const src = NUMBERS_SOURCE[est.numbersSource];
+    p.find('[data-field="xpSource"]')
+        .text(est.whatIf ? `what-if: ${est.whatIf}` : (src?.label || ''))
+        .attr('title', est.whatIf ? 'Game formulas with the Insatiable tier picked on the Items tab instead of the worn one' : (src?.title || ''));
     // Finished row meaning:
     //   - has bottleneck → show duration + which item runs out first
     //   - infinite (gathering, or combat without damage estimate) → "Continuous"
@@ -284,10 +317,10 @@ function updateValues(est) {
         if (est.drops.length) {
             itemsHtml += '<div class="rs-section-header">Produced</div>';
             itemsHtml += est.drops.map(d => {
-                const price = getPrice(d.itemId);
+                const price = getPrice(d.itemId, d.sellPrice);
                 const gold = d.perHour * price;
                 dropGold += gold;
-                return itemRow(d.itemId, d.perHour, price, gold);
+                return itemRow(d.itemId, d.perHour, price, gold, priceSourceOf(d.itemId, d.priceSource));
             }).join('');
         }
         if (est.ingredients.length) {
@@ -301,7 +334,7 @@ function updateValues(est) {
                 const price = getPrice(d.itemId, d.sellPrice);
                 const gold = d.perHour * price;
                 ingGold += gold;
-                return ingredientRow(d, price, gold, bottleneckId === d.itemId);
+                return ingredientRow(d, price, gold, bottleneckId === d.itemId, priceSourceOf(d.itemId, d.priceSource));
             }).join('');
         }
 
@@ -336,23 +369,27 @@ function updateValues(est) {
 
 }
 
-function itemRow(itemId, perHour, price, goldPerHour) {
+function priceInput(itemId, price, src) {
+    return `<input type="number" class="rs-price-input" data-item="${itemId}" value="${Math.round(price)}" min="0" title="${priceTitle(src)}" />`;
+}
+
+function itemRow(itemId, perHour, price, goldPerHour, src) {
     const name = getItemName(itemId);
     const image = getItemImage(itemId);
     return `
         <div class="rs-row">
             ${image ? `<img class="rs-item-img" src="${image}" />` : ''}
             <span class="rs-label">${name}</span>
-            <span class="rs-mid"><input type="number" class="rs-price-input" data-item="${itemId}" value="${Math.round(price)}" min="0" /></span>
+            <span class="rs-mid">${priceInput(itemId, price, src)}</span>
             <span class="rs-value rs-item-value">
                 <span>${formatNumber(goldPerHour)} gold / hr</span>
-                <span class="rs-extra">${formatNumber(perHour)} / hr</span>
+                <span class="rs-extra">${formatNumber(perHour)} / hr · ${PRICE_SOURCE_LABEL[src] || ''}</span>
             </span>
         </div>
     `;
 }
 
-function ingredientRow(d, price, goldPerHour, isBottleneck) {
+function ingredientRow(d, price, goldPerHour, isBottleneck, src) {
     const name = getItemName(d.itemId, d.synthetic);
     const image = getItemImage(d.itemId, d.synthetic);
     // Row gets a red tint if it's the bottleneck (no extra tag — the color
@@ -375,7 +412,7 @@ function ingredientRow(d, price, goldPerHour, isBottleneck) {
     if (heal) {
         const tomeLvl = getInsatiableTomeLevel();
         const tomeActive = settings.getOnDefault('insatiable-tome-active');
-        const opts = [0, 1, 2, 3, 4, 5, 6, 7, 8]
+        const opts = Array.from({ length: TOME_MAX_LEVEL + 1 }, (_, n) => n)
             .map(n => `<option value="${n}" ${n === tomeLvl ? 'selected' : ''}>${n === 0 ? '—' : `T${n}`}</option>`)
             .join('');
         let state = '';
@@ -404,13 +441,13 @@ function ingredientRow(d, price, goldPerHour, isBottleneck) {
         ? `<span class="rs-cost">- ${formatNumber(goldPerHour)} gold / hr</span>`
         : `<span>${perHourLine}</span>`;
     const perHourExtra = goldPerHour > 0 && d.perHour > 0
-        ? `<span class="rs-extra">${formatNumber(d.perHour)} / hr</span>`
+        ? `<span class="rs-extra">${formatNumber(d.perHour)} / hr · ${PRICE_SOURCE_LABEL[src] || ''}</span>`
         : '';
     return `
         <div class="rs-row${isBottleneck ? ' rs-bottleneck' : ''}">
             ${image ? `<img class="rs-item-img" src="${image}" />` : ''}
             <span class="rs-label">${name}${nameSuffix}</span>
-            <span class="rs-mid"><input type="number" class="rs-price-input" data-item="${d.itemId}" value="${Math.round(price)}" min="0" /></span>
+            <span class="rs-mid">${priceInput(d.itemId, price, src)}</span>
             <span class="rs-value rs-item-value">
                 ${primaryLine}
                 ${perHourExtra}

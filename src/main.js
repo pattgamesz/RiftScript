@@ -1,6 +1,8 @@
 // RiftScript — Ironwood RPG enhancement scripts by Patt
-import { initAuthInterceptor } from './core/auth.js';
-import { primeUserCache } from './core/userCache.js';
+import { injectPageBridge } from './bridge/inject.js';
+import { startCaptureListener } from './bridge/captures.js';
+import { initUserCache } from './core/userCache.js';
+import { initGuildQuests } from './features/guildQuests.js';
 import { loadGameData } from './game/data.js';
 import { initPageDetector } from './game/page.js';
 import { initReaders } from './game/reader.js';
@@ -23,26 +25,48 @@ import { initEstimatorPanel } from './ui/estimatorPanel.js';
 import { initMenu } from './ui/menu.js';
 import { initCombatSimPage } from './ui/combatSimPage.js';
 import { initStyles } from './ui/styles.js';
+import { initNavTimers } from './features/navTimers.js';
+import { initAttunementPanel } from './features/attunementPanel.js';
+import { initLootSummary } from './features/lootSummary.js';
+import { initUpgradeCosts } from './features/upgradeCosts.js';
+import { initMasteryProgress } from './features/masteryProgress.js';
+import { initTraitProgress } from './features/traitProgress.js';
+import { initInventoryValue } from './features/inventoryValue.js';
+import { initChallengesPage } from './features/challengesPage.js';
+import { initQuestHighlight } from './features/questHighlight.js';
+import { initAdventureHelper } from './features/adventureHelper.js';
+import { initXpBreakdown } from './features/xpBreakdown.js';
+import { initBestAction } from './features/bestAction.js';
+import { initCombatHelper } from './features/combatHelper.js';
+import { initChecklist } from './features/checklist.js';
+
+function domReady() {
+    if (document.readyState !== 'loading') return Promise.resolve();
+    return new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve, { once: true }));
+}
 
 (async function RiftScript() {
     'use strict';
 
+    // document-start: before the game's bundle runs. The page bridge observes
+    // the game's own API responses (player, market, guild data) so RiftScript
+    // doesn't have to request them, and exposes the game's own formulas.
+    startCaptureListener();
+    injectPageBridge();
+    initUserCache();
+    initGuildQuests();
+
     console.log(`[RiftScript] Starting v${RIFTSCRIPT_VERSION}${RIFTSCRIPT_DEV ? ' [DEV]' : ''}...`);
+
+    // Everything below touches the DOM.
+    await domReady();
 
     initStyles();
     initPageDetector();
     initModeDetector();
     initMenu();
 
-    await Promise.all([
-        initAuthInterceptor(),
-        loadGameData(),
-    ]);
-
-    // Fire-and-forget: warm the shared userCache so features that need it
-    // (tome detector, combat panel, pet reader, combat sim) don't each pay
-    // the latency of a first fetch.
-    primeUserCache();
+    await loadGameData();
 
     initReaders();
     initMarketReader();
@@ -61,6 +85,20 @@ import { initStyles } from './ui/styles.js';
     initTargetAmountCrafting();
     initIdleBeep();
     initPetFilter();
+    initNavTimers();
+    initAttunementPanel();
+    initLootSummary();
+    initUpgradeCosts();
+    initMasteryProgress();
+    initTraitProgress();
+    initInventoryValue();
+    initChallengesPage();
+    initQuestHighlight();
+    // Each helper on its own: one failing must not stop the others.
+    for (const [name, init] of [['adventure helper', initAdventureHelper], ['best action', initBestAction],
+        ['XP breakdown', initXpBreakdown], ['combat helper', initCombatHelper], ['checklist', initChecklist]]) {
+        try { init(); } catch (e) { console.warn(`[RiftScript] ${name} failed to start:`, e); }
+    }
 
     console.log('[RiftScript] Ready.');
 })();

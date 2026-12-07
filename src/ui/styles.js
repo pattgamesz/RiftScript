@@ -379,6 +379,12 @@ const CSS = `
     letter-spacing: -0.5px;
     flex-shrink: 0;
 }
+.riftscript-nav-icon {
+    width: 32px;
+    height: 32px;
+    object-fit: contain;
+    flex-shrink: 0;
+}
 .riftscript-nav-btn .name {
     font-size: 1em;
     color: #fff;
@@ -1748,6 +1754,21 @@ combatsim-page {
     text-align: left;
     cursor: pointer;
 }
+/* Every RiftScript dropdown: the open list is drawn by the browser / OS. Without these it can be a white list with
+   our white text (Chrome and Edge on Windows). color-scheme asks for a dark list, the option colours cover the rest. */
+.cs-select, .cs-equip-select, .rs-combat-select, .rs-pet-select, .rs-mp-select, .rs-tome-select, .rs-uc-kind {
+    color-scheme: dark;
+}
+.cs-select option, .rs-combat-select option, .rs-pet-select option, .rs-tome-select option, .rs-uc-kind option {
+    background: #1a1a2e;
+    color: #fff;
+}
+.cs-select optgroup, .rs-combat-select optgroup, .rs-pet-select optgroup, .rs-tome-select optgroup, .rs-uc-kind optgroup {
+    background: #1a1a2e;
+    color: rgba(255,255,255,0.5);
+    font-style: normal;
+    font-weight: 600;
+}
 .cs-input[type="number"]::-webkit-inner-spin-button,
 .cs-input[type="number"]::-webkit-outer-spin-button {
     opacity: 0.4;
@@ -1829,6 +1850,16 @@ combatsim-page {
     text-transform: uppercase;
     letter-spacing: 1.5px;
     margin-top: 4px;
+}
+.cs-formula-src {
+    display: inline-block;
+    font-size: 0.65em;
+    color: rgba(255,255,255,0.55);
+    border: 1px solid rgba(255,255,255,0.15);
+    border-radius: 4px;
+    padding: 1px 6px;
+    margin-top: 6px;
+    cursor: help;
 }
 
 .cs-result-row {
@@ -2128,5 +2159,13 @@ combatsim-page {
     font-size: 0.75em;
     color: rgba(255,255,255,0.3);
     letter-spacing: 0.3px;
+}
+/* RiftScript's own pages: the game page stays mounted but hidden while ours is open (ui/customPage.js) */
+body.rs-custom-open .rs-custom-host > router-outlet ~ :not(riftscript-page):not(combatsim-page) {
+    display: none !important;
+}
+body.rs-custom-open header-component div.wrapper > div.title:not(.rs-custom-header),
+body.rs-custom-open header-component div.wrapper > div.image:not(.rs-custom-header) {
+    display: none !important;
 }
 `;

@@ -1,15 +1,23 @@
-// Detects the player's Insatiable Power Tome level once per page load via
-// the getUser API and caches it in localStorage. Tome level caps at 8 —
-// once we've recorded that, we never hit the API again.
+// Detects the player's Insatiable Power Tome tier from the shared player data
+// (core/userCache.js, fed by the game's own responses; no request here) and
+// caches it in localStorage.
+//
+// Client v1.7.1a: the tome sits in its own equipment slot "254"
+// (InsatiablePowerTome); items "Insatiable Power Tome 1" … "10" carry
+// stats { allEfficiency: n, hungerHeal: n } and the item text reads
+// "Consume n/5 HP/s from equipped food during any action". So tier n drains
+// n × 0.2 HP/s. (The Insatiable mastery passive doubles both the efficiency
+// and the drain; that passive isn't modelled here.)
 //
 // Used by the estimator to model the tome's HP/s food drain on every skill
-// (not just combat). Linear formula: level × 0.2 HP/s. T8 = 1.6, T1 = 0.2.
-import { getUser } from '../core/userCache.js';
+// (not just combat).
+import * as events from '../core/events.js';
 import { data } from '../game/data.js';
 
 const STORAGE_KEY = 'riftscript_insatiable_tome_v1';
-const MAX_LEVEL = 8;
+export const MAX_LEVEL = 10;
 const NAME_PREFIX = 'Insatiable Power Tome';
+const TOME_SLOT = '254';
 
 let cachedLevel = null;
 let attempted = false;
@@ -40,7 +48,7 @@ export function getInsatiableHps() {
     return getInsatiableTomeLevel() * 0.2;
 }
 
-// Manual override from the Settings dropdown. 0 clears the cache.
+// Manual override from the Items tab dropdown. 0 clears the cache.
 export function setInsatiableTomeLevel(level) {
     level = Math.max(0, Math.min(MAX_LEVEL, +level || 0));
     cachedLevel = level;
@@ -51,12 +59,10 @@ export function setInsatiableTomeLevel(level) {
     }
 }
 
+// Re-checks on every player-data update (the game's own syncs), so a tome
+// upgraded from T8 to T9/T10 is picked up without a reload.
 export async function initTomeDetector() {
     loadCache();
-    if (cachedLevel === MAX_LEVEL) {
-        console.log(`[RiftScript] Insatiable Tome: T${MAX_LEVEL} cached (max), skipping fetch`);
-        return;
-    }
     if (attempted) return;
     attempted = true;
 
@@ -67,56 +73,38 @@ export async function initTomeDetector() {
     }
     if (!data.items) return;
 
-    const resp = await getUser();
-    if (!resp) {
-        console.log('[RiftScript] Insatiable Tome: no user data available yet (will retry on demand)');
-        attempted = false; // allow another try later
-        return;
-    }
-    const level = findInsatiableTomeLevel(resp);
-    if (level > 0) {
-        console.log(`[RiftScript] Insatiable Tome detected: T${level} (${(level * 0.2).toFixed(1)} HP/s)`);
-        if (level !== cachedLevel) {
-            cachedLevel = level;
-            saveCache(level);
-        }
-    } else {
-        console.log('[RiftScript] Insatiable Tome not found in user data — set the tier inline on the Items tab if you have one.');
-    }
+    let lastLevel;
+    events.on('user-data', (resp) => {
+        if (!resp?.user) return;
+        const level = findInsatiableTomeLevel(resp, data.items.byId);
+        if (level === null || level === lastLevel) return;
+        lastLevel = level;
+        if (level > 0) console.log(`[RiftScript] Insatiable Tome detected: T${level} (${(level * 0.2).toFixed(1)} HP/s)`);
+        if (level !== cachedLevel) setInsatiableTomeLevel(level);
+    });
 }
 
-// Walk the getUser response recursively, collect every id-looking field,
-// match against data.items by name prefix. We accept any item whose name
-// starts with 'Insatiable Power Tome ' and parse the trailing tier number.
-function findInsatiableTomeLevel(resp) {
-    const ids = new Set();
-    collectIds(resp, ids);
-    let best = 0;
-    for (const rawId of ids) {
-        const id = +rawId;
-        if (!id) continue;
-        const item = data.items.byId[id];
-        if (!item?.name?.startsWith(NAME_PREFIX)) continue;
-        const m = item.name.match(/(\d+)\s*$/);
-        const level = m ? +m[1] : 0;
-        if (level > best) best = level;
-    }
-    return best;
+// Item id of the tome of a tier (1–10), or null.
+export function tomeItemIdForTier(tier, itemsList) {
+    if (!(tier > 0)) return null;
+    const it = (itemsList || []).find(x => x?.name === `${NAME_PREFIX} ${tier}`);
+    return it ? it.id : null;
 }
 
-function collectIds(node, out) {
-    if (!node || typeof node !== 'object') return;
-    if (Array.isArray(node)) {
-        for (const v of node) collectIds(v, out);
-        return;
-    }
-    for (const [k, v] of Object.entries(node)) {
-        if (k === 'id' || k === 'itemId') {
-            const n = +v;
-            if (n) out.add(n);
-        } else {
-            collectIds(v, out);
-        }
-    }
+// Tier of the tome worn in slot 254: 0 when the slot is empty, null when the
+// response has no equipment at all (can't tell). Exported for tests.
+export function findInsatiableTomeLevel(resp, itemsById) {
+    const equipment = resp?.user?.equipment ?? resp?.equipment;
+    if (!equipment || typeof equipment !== 'object') return null;
+    const worn = equipment[TOME_SLOT];
+    if (!worn?.id) return 0;
+    return tierOf(itemsById?.[worn.id] ?? itemsById?.[+worn.id]);
 }
 
+function tierOf(item) {
+    if (!item?.name?.startsWith(NAME_PREFIX)) return 0;
+    const m = item.name.match(/(\d+)\s*$/);
+    const fromName = m ? +m[1] : 0;
+    const tier = fromName || +(item.attributes?.TIER || item.tier || 0);
+    return Math.max(0, Math.min(MAX_LEVEL, tier));
+}

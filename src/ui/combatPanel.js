@@ -1,7 +1,7 @@
 // Combat Calculator panel for RiftScript menu
 import * as storage from '../core/storage.js';
 import { formatNumber } from '../core/util.js';
-import { simulate, calculateResults } from '../features/combatCalc.js';
+import { simulate, calculateResults, regionPercent } from '../features/combatCalc.js';
 import { getUser } from '../core/userCache.js';
 import { data } from '../game/data.js';
 import { getMode } from '../game/mode.js';
@@ -17,15 +17,15 @@ const FOOD_TYPES = [
     { name: 'Salmon Pie', hp: 90, cost: 110 },
     { name: 'Cod Pie', hp: 60, cost: 90 },
     { name: 'Shrimp Pie', hp: 30, cost: 65 },
-    // Cooked food
-    { name: 'Cooked King Crab', hp: 120, cost: 120 },
-    { name: 'Cooked Shark', hp: 105, cost: 82 },
-    { name: 'Cooked Swordfish', hp: 90, cost: 65 },
-    { name: 'Cooked Lobster', hp: 75, cost: 55 },
-    { name: 'Cooked Bass', hp: 60, cost: 40 },
-    { name: 'Cooked Salmon', hp: 45, cost: 32 },
-    { name: 'Cooked Cod', hp: 30, cost: 45 },
-    { name: 'Cooked Shrimp', hp: 15, cost: 25 },
+    // Cooked food (heal = item stat in the game client v1.7.1a)
+    { name: 'Cooked King Crab', hp: 160, cost: 120 },
+    { name: 'Cooked Shark', hp: 140, cost: 82 },
+    { name: 'Cooked Swordfish', hp: 120, cost: 65 },
+    { name: 'Cooked Lobster', hp: 100, cost: 55 },
+    { name: 'Cooked Bass', hp: 80, cost: 40 },
+    { name: 'Cooked Salmon', hp: 60, cost: 32 },
+    { name: 'Cooked Cod', hp: 40, cost: 45 },
+    { name: 'Cooked Shrimp', hp: 20, cost: 25 },
 ];
 
 const DEFAULT_CONFIG = {
@@ -254,24 +254,14 @@ function applyUserStats(page, userData) {
     const char = history.character;
     const mon = history.monster;
 
-    // Determine which region's damage/block to use based on the monster's non-zero values
-    let regionDmg = 0;
-    let regionBlk = 0;
-    if (mon.forestDamagePercent || mon.forestBlockPercent) {
-        regionDmg = char.forestDamagePercent || 0;
-        regionBlk = char.forestBlockPercent || 0;
-    } else if (mon.mountainDamagePercent || mon.mountainBlockPercent) {
-        regionDmg = char.mountainDamagePercent || 0;
-        regionBlk = char.mountainBlockPercent || 0;
-    } else if (mon.oceanDamagePercent || mon.oceanBlockPercent) {
-        regionDmg = char.oceanDamagePercent || 0;
-        regionBlk = char.oceanBlockPercent || 0;
-    }
-
+    // Region damage applies by the monster's attack style (TwoHanded = Forest, Ranged = Mountain, OneHanded = Ocean);
+    // elite fights use the elite % plus the region of the player's own style (game client v1.7.1a).
+    const isElite = !!mon.isElite;
+    const regionDmg = regionPercent(char, char.attackStyle, mon.attackStyle, isElite, 'Damage');
     // Player combat stats
     setField(page, 'rs-cb-pAtk', char.damage || 0);
     setField(page, 'rs-cb-pSpd', char.speed || 2.5);
-    setField(page, 'rs-cb-dmg', (char.eliteDamagePercent || 0) + regionDmg);
+    setField(page, 'rs-cb-dmg', regionDmg);
     setField(page, 'rs-cb-blk', char.armour || 0);
     setField(page, 'rs-cb-acc', char.bonusAccuracy || 0);
     setField(page, 'rs-cb-eva', char.bonusEvasion || 0);
@@ -281,8 +271,9 @@ function applyUserStats(page, userData) {
     setField(page, 'rs-cb-mHp', mon.maxHealth || 0);
     setField(page, 'rs-cb-mAtk', mon.damage || 0);
     setField(page, 'rs-cb-mSpd', mon.speed || 2);
-    setField(page, 'rs-cb-mDmg', (mon.eliteDamagePercent || 0) + (mon.forestDamagePercent || 0) + (mon.mountainDamagePercent || 0) + (mon.oceanDamagePercent || 0));
-    setField(page, 'rs-cb-mBlk', mon.armour || (mon.eliteBlockPercent || 0) + (mon.forestBlockPercent || 0) + (mon.mountainBlockPercent || 0) + (mon.oceanBlockPercent || 0));
+    // Monsters carry no region damage / block in the game (all 0); their armour reduces the player's hits.
+    setField(page, 'rs-cb-mDmg', 0);
+    setField(page, 'rs-cb-mBlk', 0);
 
     // Bonuses from equipped items
     const stats = sumEquipmentStats(userData?.user?.equipment);
@@ -290,10 +281,7 @@ function applyUserStats(page, userData) {
     setField(page, 'rs-cb-loot', stats.DOUBLE_LOOT_CHANCE || 0);
     setField(page, 'rs-cb-xp', stats.DOUBLE_EXP_CHANCE || 0);
 
-    // XP per kill from character's combat exp
-    if (char.combatExp) {
-        setField(page, 'rs-cb-baseXp', char.combatExp);
-    }
+    // (char.combatExp is the weapon's XP bonus in percent, not XP per kill: not copied into Base XP/Kill.)
 
     // Loot value per kill from drop table
     const actionId = userData?.user?.action?.actionId;
@@ -309,7 +297,7 @@ function applyUserStats(page, userData) {
                 ? (item.attributes?.MIN_MARKET_PRICE || item.attributes?.SELL_PRICE || 0)
                 : (item.attributes?.SELL_PRICE || 0);
             const price = customPrices[drop.item] ?? basePrice;
-            const avgAmount = drop.amount ? ((1 + drop.amount) / 2) : 1;
+            const avgAmount = drop.avg ?? (drop.amount ? ((1 + drop.amount) / 2) : 1);
             const chance = drop.chance ?? 1;
             avgLootValue += price * avgAmount * chance;
         }
@@ -325,7 +313,8 @@ function applyUserStats(page, userData) {
         if (foodItem) {
             // Match by name first, then by HP
             const nameMatch = FOOD_TYPES.find(f => f.name === foodItem.name);
-            const healVal = foodItem.stats?.global?.HEAL || 0;
+            const st = foodItem.stats?.global ?? foodItem.stats ?? {};
+            const healVal = st.heal ?? foodItem.attributes?.HEAL ?? 0;
             const hpMatch = FOOD_TYPES.find(f => f.hp === healVal && f.hp > 0);
             const match = nameMatch || hpMatch;
             if (match) {

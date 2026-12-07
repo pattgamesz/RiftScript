@@ -17,6 +17,13 @@ import { data } from '../game/data.js';
 
 const MASTERY_CONTRACT_ID = 1041;
 
+// Potions, sigils and mastery brews each last 180 s of action time (client
+// v1.7.1a: durations 180 s, stored as uses = duration × 10 ticks), i.e. 20 per
+// hour of action. Potent Concoction / Runic Wisdom tomes drain them faster
+// and scale the effect by the same factor; not modelled here.
+export const BUFF_SECONDS = 180;
+const BUFF_NAME = /\b(Potion|Sigil|Brew)$/;
+
 function totalStockFor(itemId, user) {
     if (!user) return 0;
     let total = +(user.inventory?.[itemId]?.amount
@@ -51,11 +58,13 @@ export function getEquippedConsumables() {
             if (!item) return;
 
             // Skip the Mastery Contract row — see file header comment.
-            if (item.id === MASTERY_CONTRACT_ID) return;
+            if (+item.id === MASTERY_CONTRACT_ID) return;
 
             const heal = item.attributes?.HEAL;
             const duration = item.attributes?.DURATION;
-            const role = heal ? 'food' : duration ? 'buff' : null;
+            const role = heal ? 'food'
+                : (duration || BUFF_NAME.test(item.name || '')) ? 'buff'
+                : null;
             if (!role) return;
 
             const count = totalStockFor(item.id, user);

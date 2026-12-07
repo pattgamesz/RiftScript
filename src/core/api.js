@@ -1,38 +1,30 @@
 // Ironwood RPG data API client
 //
-// Public game data is sourced from the Rift Guild gameData API at
-// rift-guild.com/api/gameData — extracted live from ironwoodrpg.com's main.js
-// and cached on a 1h CDN. Single /all endpoint pulls everything (~580KB) in
-// one request; the adapter in game/data.js maps the new flat shape onto the
-// indexed structure the rest of the script expects.
+// Public game data is RiftScript's own file public/data/game.json, served from
+// our Firebase Hosting (prod, or the dev channel for dev builds). It is
+// extracted from the game client bundle by tools/extract-game-data.mjs; the
+// adapter in game/gameDataAdapter.js maps it onto the indexed `data.*` shape.
 //
-// Authenticated player data still goes to api-2.ironwoodrpg.com using the
-// game's own session token (read from IndexedDB; never persisted).
+// Player, market and guild data normally come from the game's own responses
+// (src/bridge/). The authenticated calls below are fallbacks only: one getUser
+// when nothing was captured (core/userCache.js) and getGuild for the market's
+// Guild tab when the in-game Guild page was not opened (features/guildQuests.js).
+// They use the game's own session token (read from IndexedDB; never persisted)
+// and are never retried.
 import { getAuthToken } from './auth.js';
 import { gmFetch } from './request.js';
 import { getMode } from '../game/mode.js';
 
-const GAMEDATA_ROOT = 'https://rift-guild.com/api/gameData';
 const SELF_HOSTED_ROOT = (typeof RIFTSCRIPT_DEV !== 'undefined' && RIFTSCRIPT_DEV)
-    ? 'https://rift-script--dev-y8m8gvy1.web.app/data'
+    ? 'https://rift-script--dev-c0gp2hsh.web.app/data'
     : 'https://rift-script.web.app/data';
 const API_AUTH_ROOT = 'https://api-2.ironwoodrpg.com';
 
-function fetchGameData(type) {
-    const url = type ? `${GAMEDATA_ROOT}/${type}` : GAMEDATA_ROOT;
-    return gmFetch(url, {
-        headers: { 'Content-Type': 'application/json' },
-        retries: 2,
-    });
-}
-
-// Pet / expedition data still comes from our self-hosted Pancake JSON.
-// The rift-guild API doesn't expose enough for the expedition calc to run
-// (no power / exp / food on expeditions, no abilityName1/2 + power on pets,
-// some tier-1 species have id:null and aren't in the SI enum). Self-hosted
-// JSON has the full Pancake shape the calc was originally built around.
-function fetchHosted(file) {
-    return gmFetch(`${SELF_HOSTED_ROOT}/${file}.json`, {
+// `cacheTag` only varies the query string (script version + game version) so a
+// new script or game release bypasses the 1-day browser/CDN cache of the file.
+function fetchHosted(file, cacheTag) {
+    const q = cacheTag ? `?v=${encodeURIComponent(cacheTag)}` : '';
+    return gmFetch(`${SELF_HOSTED_ROOT}/${file}.json${q}`, {
         headers: { 'Content-Type': 'application/json' },
         retries: 2,
     });
@@ -42,6 +34,7 @@ function fetchAuth(path) {
     const token = getAuthToken();
     if (!token) throw new Error('No auth token available');
     return gmFetch(`${API_AUTH_ROOT}/${path}`, {
+        retries: 0,
         headers: {
             'Content-Type': 'application/json',
             'token': token,
@@ -51,28 +44,10 @@ function fetchAuth(path) {
 }
 
 export const api = {
-    // Single fetch returns the entire game-data bundle. Used by loadGameData.
-    fetchAllGameData: () => fetchGameData('all'),
-    // Per-type fetches kept available for ad-hoc use.
-    listSkills:          () => fetchGameData('skills'),
-    listActions:         () => fetchGameData('actions'),
-    listConversions:     () => fetchGameData('conversionActions'),
-    listItems:           () => fetchGameData('items'),
-    listDrops:           () => fetchGameData('drops'),
-    listIngredients:     () => fetchGameData('ingredients'),
-    listMonsters:        () => fetchGameData('monsters'),
-    listStructures:      () => fetchGameData('structures'),
-    listRecipes:         () => fetchGameData('recipes'),
-    // Pets / expeditions: self-hosted (Pancake shape — see fetchHosted note).
-    listPets:            () => fetchHosted('pet'),
-    listPetPassives:     () => fetchHosted('petPassive'),
-    listExpeditions:     () => fetchHosted('expedition'),
-    listExpeditionDrops: () => fetchHosted('expeditionDrop'),
-    listEnums:           () => fetchGameData('enums'),
-    getMeta:             () => fetchGameData('_meta'),
+    // The whole game-data file (items, actions, monsters, pets, expeditions, …).
+    fetchGameData: (cacheTag) => fetchHosted('game', cacheTag),
 
-    // Authenticated endpoints (uses intercepted game token)
+    // Fallback-only authenticated endpoints (see header).
     getUser:             () => fetchAuth('getUser'),
-    getMarketItems:      () => fetchAuth('getMarketItems'),
     getGuild:            () => fetchAuth('getGuild'),
 };

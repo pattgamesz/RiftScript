@@ -123,9 +123,8 @@ function extractPetsFromUser(resp) {
             name:     p.displayName || '',
             species:  +(p.id ?? 0) || 0,
             exp,
-            // Pets cap at level 100 in-game even when exp climbs higher;
-            // every formula downstream assumes max-100 so cap here too.
-            level:    Math.min(expToLevel(exp), 100),
+            // Pet levels go up to 130 in game client v1.7.1a; cap there.
+            level:    Math.min(expToLevel(exp), 130),
             // getUser bonuses are stored as half the displayed percentage
             // (each parent contributes up to 25 of a 0–50 range, the game
             // doubles it for display). Every consumer expects the 0–100
@@ -227,11 +226,9 @@ async function readPetScreen() {
             lastPets = pets;
             events.emit('reader-pet', pets);
 
-            // Background enrichment: ride on the shared 5-minute userCache;
-            // no force-refresh here. Hitting getUser every time the user
-            // renames or even just lands on the page triggers the game's
-            // rate limiter — and the cache hit IS enough for non-renamed
-            // pets, which is the common case.
+            // Background enrichment from the shared player data (fed by the
+            // game's own responses; no request here). Renames etc. arrive
+            // with the game's next answer carrying the user.
             (async () => {
                 const apiPets = await getApiPets();
                 if (!apiPets?.length) return;
@@ -418,6 +415,10 @@ function extractAbilities(species) {
             const key = Object.keys(a)[0];
             return { name: key, value: a[key] };
         });
+    }
+    // Game data shape: { wood: 1, ore: 2, ... }
+    if (typeof species.abilities === 'object') {
+        return Object.entries(species.abilities).map(([name, value]) => ({ name, value }));
     }
     return [];
 }

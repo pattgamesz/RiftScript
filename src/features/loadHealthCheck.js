@@ -1,11 +1,11 @@
 // Surfaces a refresh prompt in the bottom-right when the script has clearly
-// failed to initialize key pieces (game data + auth token). Re-uses the same
+// failed to initialize key pieces (game data + player data). Re-uses the same
 // rs-update-notice slot the version checker uses, so only one toast at a time.
 import { data } from '../game/data.js';
-import { hasAuth } from '../core/auth.js';
+import { getCachedUser } from '../core/userCache.js';
 
-const FIRST_CHECK_MS = 15_000; // 15s — enough for cache-warm + auth IndexedDB
-const RETRY_CHECK_MS = 30_000; // 30s — try again before giving up + showing
+const FIRST_CHECK_MS = 30_000; // 30s — the game's own getUser (or our one fallback) has landed by then
+const RETRY_CHECK_MS = 60_000; // 60s — try again before giving up + showing
 const NOTICE_ID = 'riftscript-load-failure';
 
 export function initLoadHealthCheck() {
@@ -17,7 +17,7 @@ function maybeShow() {
     if (document.getElementById(NOTICE_ID)) return; // already showing
     const issues = [];
     if (!data.ready) issues.push('game data');
-    if (!hasAuth()) issues.push('auth token');
+    if (!getCachedUser()?.user) issues.push('player data');
     if (!issues.length) return;
 
     const notice = $(`
