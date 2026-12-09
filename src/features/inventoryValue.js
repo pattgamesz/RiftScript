@@ -110,6 +110,8 @@ const CSS = `
     border-radius: 4px;
     margin-top: var(--gap, 16px);
     overflow: hidden;
+    min-width: 0;
+    max-width: 100%;
 }
 #${CARD_ID} .rs-iv-header {
     display: flex; align-items: center; gap: var(--margin, 12px);
@@ -123,7 +125,9 @@ const CSS = `
     display: flex; align-items: center; gap: var(--margin, 12px);
     border-top: 1px solid #263849; padding: 8px var(--gap, 16px); min-height: 32px;
 }
-#${CARD_ID} .rs-iv-row .rs-iv-label { flex: 1; color: #aaa; }
+/* min-width: 0 lets long item names shrink (ellipsis) instead of widening the whole inventory page on phones. */
+#${CARD_ID} .rs-iv-row .rs-iv-label { flex: 1; min-width: 0; color: #aaa; }
+#${CARD_ID} .rs-iv-row .rs-iv-img, #${CARD_ID} .rs-iv-row .rs-iv-tag, #${CARD_ID} .rs-iv-row .rs-iv-val { flex: none; }
 #${CARD_ID} .rs-iv-row .rs-iv-val { white-space: nowrap; text-align: right; min-width: 64px; }
 #${CARD_ID} .rs-iv-row .rs-iv-val small { color: #aaa; }
 #${CARD_ID} .rs-iv-group { cursor: pointer; user-select: none; background-color: #0000001a; }
@@ -141,6 +145,12 @@ const CSS = `
 #${CARD_ID} .rs-iv-colhead { color: #aaa; font-size: 0.8em; }
 #${CARD_ID} .rs-iv-note { color: #aaa; font-size: 0.8em; line-height: 1.35; }
 #${CARD_ID} .rs-iv-best { color: #fff; }
+@media (max-width: 600px) {
+    #${CARD_ID} .rs-iv-row { gap: 8px; padding: 8px 10px; }
+    #${CARD_ID} .rs-iv-row .rs-iv-val { min-width: 0; }
+    /* The row colour still marks where a stack sells better. */
+    #${CARD_ID} .rs-iv-item .rs-iv-tag { display: none; }
+}
 `;
 
 function collapsedState() {

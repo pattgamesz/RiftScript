@@ -79,6 +79,33 @@ export function omitKey(obj, key) {
 }
 
 const live = slot => !!slot && (slot.amount > 0 || slot.uses > 0);
+const isOutskirts = a => a?.type === 'OUTSKIRTS' || !!a?.isOutskirts;
+
+// Items with an action-level range (Mega / Ultimate potions and sigils: "Lv. 115 or higher Actions") only work on
+// actions inside it (client v1.7.3 sr(): !actionLevel || min <= action.level <= max).
+export function worksOn(item, action) {
+    const r = item?.actionLevel;
+    if (!r) return true;
+    const lvl = +action?.level || 0;
+    return lvl >= (r.min ?? 0) && lvl <= (r.max ?? Infinity);
+}
+export function actionLevelText(item) {
+    const r = item?.actionLevel || {};
+    if (r.min != null && r.max != null) return `Lv. ${r.min} to ${r.max} actions`;
+    return r.min != null ? `Lv. ${r.min} or higher actions` : `Lv. ${r.max} or lower actions`;
+}
+
+// Worn items that do nothing on this action because of their action-level range: [{ slotId, id, name, text }].
+export function inactiveItems(D, user, skill, action) {
+    const out = [];
+    if (!user || !skill || !action) return out;
+    for (const [slotId, slot] of Object.entries(user.equipment || {})) {
+        if (slot?.id == null || !live(slot) || !relevantSlot(D, slotId, String(skill.id))) continue;
+        const item = itemOf(D, slot.id);
+        if (item && !worksOn(item, action)) out.push({ slotId, id: String(slot.id), name: item.name, text: actionLevelText(item) });
+    }
+    return out;
+}
 const itemOf = (D, id) => D.items?.byId?.[id] || null;
 const nameOf = (D, id) => itemOf(D, id)?.name || `#${id}`;
 
@@ -251,10 +278,13 @@ export function whatIfCandidates(D, user, skill, action) {
             if (!item || !(item.equipment || []).map(String).includes(slotId)) continue;
             if (curLive && same(cur.id, id)) continue;
             if (requiredMasteries(item, slotId) > masteriesDone) continue;
+            if (!worksOn(item, action)) continue;
+            const curItem = curLive ? itemOf(D, cur.id) : null;
+            const why = curItem && !worksOn(curItem, action) ? `${curItem.name} only works on ${actionLevelText(curItem)}, this one is Lv. ${action.level} · ` : '';
             out.push({
                 key: `use-${slotId}-${id}`, group: `use-${slotId}`,
                 label: curLive ? `${item.name} instead of ${nameOf(D, cur.id)}` : `Use ${item.name}`,
-                detail: `you have ${amount.toLocaleString('en-US')}`,
+                detail: `${why}you have ${amount.toLocaleString('en-US')}`,
                 patch: { equipment: { [slotId]: { id: String(id), amount, uses: 0 } } },
             });
         }
@@ -283,7 +313,8 @@ export function computeBreakdown({ D, user, skill, action, estimate, basePatch =
         return r && Number.isFinite(r.skillExp) ? r : null;
     };
     const now = run(null);
-    if (!now || !(now.skillExp > 0)) return { base, total: null, sources: [], whatIfs: [] };
+    const inactive = inactiveItems(D, user, skill, action);
+    if (!now || !(now.skillExp > 0)) return { base, total: null, sources: [], whatIfs: [], inactive };
     const total = {
         xpPerHour: now.skillExp,
         actionsPerHour: now.actions > 0 ? now.actions : null,
@@ -312,7 +343,7 @@ export function computeBreakdown({ D, user, skill, action, estimate, basePatch =
         if (!prev || row.delta > prev.delta) best.set(c.group, row);
     }
     const whatIfs = [...best.values()].sort((a, b) => b.delta - a.delta).slice(0, MAX_WHAT_IFS);
-    return { base, total, sources, whatIfs };
+    return { base, total, sources, whatIfs, inactive };
 }
 
 // ─── Rendering (pure, tested) ─────────────────────────────
@@ -355,6 +386,9 @@ export function cardHtml(b, { open = false, reason = '' } = {}) {
     html += `<div class="rs-xpb-row"><div class="rs-xpb-col"><div class="rs-xpb-label">Now</div><div class="rs-xpb-sub">${escapeHtml(nowSub)}</div></div>`
         + `<div class="rs-xpb-val">${shortNumber(total.xpPerHour)} XP/h${total.multiplier ? `<div class="rs-xpb-sub">×${total.multiplier.toFixed(2)} base</div>` : ''}</div></div>`;
 
+    for (const it of b.inactive || []) {
+        html += `<div class="rs-xpb-warn">⚠ Your ${escapeHtml(it.name)} does nothing here: it only works on ${escapeHtml(it.text)}.</div>`;
+    }
     if (b.sources.length) {
         html += `<div class="rs-xpb-section">Without each source</div>`;
         html += b.sources.slice(0, TOP_ROWS).map(sourceRow).join('');
@@ -407,7 +441,7 @@ function currentAction() {
     if (page?.type !== 'action' || !data.ready) return null;
     const skill = data.skills.byId[page.skill] || data.skills.byTechnicalName?.[page.skillRaw];
     const action = data.actions.byId[page.action] || data.actions.byTechnicalName?.[page.actionRaw];
-    if (!skill || !action || !skillKind(skill) || action.monsterId != null || !(action.exp > 0)) return null;
+    if (!skill || !action || !skillKind(skill) || (action.monsterId != null && !isOutskirts(action)) || !(action.exp > 0)) return null;
     return { skill, action };
 }
 
@@ -506,6 +540,12 @@ const CSS = `
     border-top: 1px solid #263849;
     color: #4a9eff;
     font-size: .85em;
+}
+#${CARD_ID} .rs-xpb-warn {
+    padding: 8px var(--gap, 16px);
+    border-top: 1px solid #263849;
+    color: #f0b04a;
+    font-size: .9em;
 }
 #${CARD_ID} .rs-xpb-note {
     padding: 10px var(--gap, 16px);

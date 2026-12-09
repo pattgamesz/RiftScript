@@ -282,7 +282,16 @@ function renderChangelogCard() {
         <div class="rs-card">
             <div class="rs-card-header">Changelog</div>
             <div class="rs-changelog">
-                                <div class="rs-changelog-section">v1.7.3.2 — Helpers: best action, XP/h breakdown, combat, adventure maps, checklist</div>
+                                <div class="rs-changelog-section">v1.7.3.3 — Idle house structures, Outskirts breakdown, mobile fix</div>
+                                <ul>
+                                    <li><b>House timer:</b> the timer next to House in the game menu now says <b>Idle</b> when one of your automation structures has nothing running (or "2 idle", …), and <b>Claim</b> when a run has finished, before counting down to the next one. Hover it to see every structure.</li>
+                                    <li><b>Menu timers in whole hours:</b> new option under Settings → General: "23h" instead of "23h 03m" (rounded down).</li>
+                                    <li><b>XP/h breakdown on Outskirts:</b> the card now also shows on Outskirts actions, not only in the Village.</li>
+                                    <li><b>Level-limited potions and sigils:</b> Mega and Ultimate potions and sigils only work on Lv. 115+ actions. The XP/h breakdown now warns when the one you wear does nothing on the action you're on, and a swap suggestion says why (e.g. Divine instead of Ultimate on a lower action).</li>
+                                    <li><b>Combat helper on Outskirts:</b> when no gear upgrade is listed it now says why: gear only decides whether you can do an Outskirts action, it doesn't change the XP/h there. Gear upgrades that raise XP/h are on the monster pages.</li>
+                                    <li><b>Fix:</b> the inventory value card no longer makes the inventory wider than the screen on phones when a group (Equipment, Materials, Consumables) is open.</li>
+                                </ul>
+                                <div class="rs-changelog-section" style="margin-top:16px;padding-top:12px;border-top:1px solid #2a3a50">v1.7.3.2 — Helpers: best action, XP/h breakdown, combat, adventure maps, checklist</div>
                                 <ul>
                                     <li><b>Best action:</b> a card on skill pages with your fastest unlocked actions by XP/h, how much faster the best one is than the action you're viewing, materials per hour and how long your bag lasts, the next better unlock, and the time to level 100 and 130.</li>
                                     <li><b>XP/h breakdown:</b> see how much XP/h each bonus gives you (tool, runes, tomes, jewellery, potions, traits, marks, attunement, relics, house, guild, map passives) and what the next tool upgrade or an unused potion would add, using the game's own formula.</li>
@@ -737,6 +746,7 @@ function renderSettingsCard() {
                     <span class="rs-toggle-slider"></span>
                 </label>
             </div>
+            ${setting('nav-timer-hours-only', 'Menu timers in whole hours', 'Show menu timers as whole hours, rounded down ("23h" instead of "23h 03m", "28h" instead of "1d 4h"). Under an hour they keep counting down in minutes.', false)}
             ${numberSetting('nav-timer-warn-hours', 'Menu timers turn red below (hours)', 'Timers in the game menu turn red when less than this many hours are left. 0 = off.', { min: 0, max: 168, step: 0.5 })}
         </div>
         <div class="rs-card">

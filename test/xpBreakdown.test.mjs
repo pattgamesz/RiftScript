@@ -219,3 +219,24 @@ test('brews: required masteries follow the tier', () => {
     for (const r of brews) assert.equal(X.requiredMasteries(D.items.byId[r.id], '207'), r.requiredMasteries, r.name);
     assert.equal(X.requiredMasteries(potion, '202'), 0);
 });
+
+test('action-level range: Ultimate sigil on a low action is flagged, the swap says why, Outskirts allowed', () => {
+    const ultimate = byName('Ultimate Wisdom Sigil');
+    const divine = byName('Divine Wisdom Sigil');
+    assert.equal(X.worksOn(ultimate, pine), false);
+    assert.equal(X.worksOn(ultimate, { level: 115 }), true);
+    assert.equal(X.worksOn(divine, pine), true);
+    assert.equal(X.actionLevelText(ultimate), 'Lv. 115 or higher actions');
+    const user = {
+        skills: { 1: { exp: 0 } },
+        equipment: { 201: { id: String(ultimate.id), amount: 0, uses: 900 } },
+        inventory: { [divine.id]: { id: String(divine.id), amount: 2558 }, [byName('Mega Wisdom Sigil').id]: { id: String(byName('Mega Wisdom Sigil').id), amount: 5 } },
+    };
+    const inactive = X.inactiveItems(D, user, woodcutting, pine);
+    assert.deepEqual(inactive.map(i => i.name), ['Ultimate Wisdom Sigil']);
+    const cands = X.whatIfCandidates(D, user, woodcutting, pine).filter(c => c.group === 'use-201');
+    assert.deepEqual(cands.map(c => c.label), ['Divine Wisdom Sigil instead of Ultimate Wisdom Sigil']); // Mega doesn't work here either
+    assert.match(cands[0].detail, /Ultimate Wisdom Sigil only works on Lv\. 115 or higher actions/);
+    const html = X.cardHtml({ base: X.baseNumbers(pine), total: { xpPerHour: 100, actionsPerHour: 10, xpPerAction: 10, multiplier: 1 }, sources: [], whatIfs: [], inactive });
+    assert.match(html, /Your Ultimate Wisdom Sigil does nothing here/);
+});

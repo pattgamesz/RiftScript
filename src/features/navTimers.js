@@ -1,7 +1,8 @@
 // Menu timers: a small live countdown next to House, Attunement, Adventure and Guild in the game's left nav
 // (nav-component). Read-only: everything comes from the cached player data, the clock ticks locally once per second.
 //
-// House      the running automation closest to finishing (attunementData.automationReport, client Ei()/yr()).
+// House      "Idle" when a built automation structure has nothing running, "Claim" when a run finished, else the running
+//            automation closest to finishing (attunementData.automationReport, client Ei()/yr()).
 // Attunement the running slot closest to stopping for want of tribute or materials while an action runs (client mo());
 //            "Shards" when no slot is counting down but a passive level is affordable.
 // Adventure  the running map: user.adventure.event.endAt (client Jo()).
@@ -39,14 +40,27 @@ const STYLE_ID = 'rs-nav-timer-css';
 // ─── pure timer maths ─────────────────────────────────────────────────────
 // Each returns { end (ms) | null, ready?, text?, title } or null when there is nothing to show.
 
+// House (client v1.7.3 house page, structures list): every built automation structure (user.home entry whose structure
+// type is Automation) shows "Idle" when it has no user.automations record, "Claim" once its run has finished, else the
+// recipe. Idle comes first, then finished runs to claim, then the countdown of the run closest to finishing.
 export function houseTimer(D, user, now = Date.now()) {
     const runs = automationReports(D, user);
-    if (!runs.length) return null;
+    const autos = user?.automations || {};
+    const idle = Object.entries(user?.home || {})
+        .filter(([sid, h]) => h && !(Number(h.level) === 0) && D?.structures?.byId?.[sid]?.type === 'Automation' && !autos[sid])
+        .map(([sid]) => D.structures.byId[sid].name);
+    const done = runs.filter(r => r.end <= now);
     const open = runs.filter(r => r.end > now).sort((a, b) => a.end - b.end);
-    if (!open.length) return { end: null, ready: true, text: 'Done', title: `${runs.map(r => r.name).join(', ')}: finished` };
-    const r = open[0];
-    const more = open.length > 1 ? ` (+${open.length - 1} more running)` : '';
-    return { end: r.end, title: `${r.name}: ${r.recipe} x${r.batch} finishes${more}` };
+    if (!idle.length && !runs.length) return null;
+    const lines = [
+        ...idle.map(n => `${n}: idle`),
+        ...done.map(r => `${r.name}: ${r.recipe} finished, claim`),
+        ...open.map(r => `${r.name}: ${r.recipe} x${r.batch}, ${formatCountdown((r.end - now) / 1000)} left`),
+    ];
+    const title = lines.join('\n');
+    if (idle.length) return { end: null, ready: true, text: idle.length > 1 ? `${idle.length} idle` : 'Idle', title };
+    if (done.length) return { end: null, ready: true, text: 'Claim', title };
+    return { end: open[0].end, title };
 }
 
 export function adventureTimer(user, now = Date.now()) {
@@ -91,12 +105,14 @@ const attunementPassiveReady = (user, attId) => !!affordablePassive(user, attId)
 const round1 = x => Math.round(x * 10) / 10;
 
 // Display state of one timer: { text, cls, title } (cls: '' | 'rs-warn' | 'rs-ready').
-export function timerView(timer, now = Date.now(), warnHours = 0) {
+// hoursOnly: "23h" instead of "23h 03m" / "1d 4h" (whole hours, rounded down); under an hour stays "m:ss".
+export function timerView(timer, now = Date.now(), warnHours = 0, hoursOnly = false) {
     if (!timer) return null;
     if (timer.ready || timer.end == null) return { text: timer.text || 'Ready', cls: 'rs-ready', title: timer.title || '' };
     const left = Math.max(0, (timer.end - now) / 1000);
     const warn = warnHours > 0 && left < warnHours * 3600;
-    return { text: left > 0 ? formatCountdown(left) : 'Done', cls: left <= 0 ? 'rs-ready' : warn ? 'rs-warn' : '', title: timer.title || '' };
+    const text = left <= 0 ? 'Done' : hoursOnly && left >= 3600 ? `${Math.floor(left / 3600)}h` : formatCountdown(left);
+    return { text, cls: left <= 0 ? 'rs-ready' : warn ? 'rs-warn' : '', title: timer.title || '' };
 }
 
 export function warnHoursSetting() {
@@ -251,9 +267,10 @@ function tick() {
     if (now - cachedAt > 60_000) { cached = computeAll(now); cachedAt = now; }
     if (!document.querySelector('nav-component')) return;
     const warn = warnHoursSetting();
+    const hoursOnly = !!getSetting('nav-timer-hours-only', false);
     const views = {};
     for (const t of NAV_TARGETS) {
-        views[t.key] = timerView(cached[t.key], now, warn);
+        views[t.key] = timerView(cached[t.key], now, warn, hoursOnly);
         renderTimer(document, t, views[t.key]);
     }
     const rems = computeReminders(cached.user, cached.captured, now);

@@ -89,21 +89,36 @@ test('automation: ticks = round(speed x 2 / (1 + 0.2 (L-1) x 1.5?)), a craft eve
     assert.equal(M.automationEnd({ startDate: iso(NOW) }, 60.5, 4), NOW + 242_000);
 });
 
-test('house timer: the running automation closest to finishing', () => {
-    const user = {
-        home: { 7: { level: 1 }, 10: { level: 1 } },
-        automations: {
-            7: { structureId: '7', automationId: '10', startDate: iso(NOW - 100_000), amount: 10, items: { 20: { id: '20', amount: 10 } }, charcoal: 10 },
-        },
-    };
-    const t = N.houseTimer(D, user, NOW);
+test('house timer: idle structures first, then runs to claim, then the run closest to finishing', () => {
+    const run7 = { structureId: '7', automationId: '10', startDate: iso(NOW - 100_000), amount: 10, items: { 20: { id: '20', amount: 10 } }, charcoal: 10 };
     const per = M.automationSecondsPerCraft(D.actions.byId['conv-10'].speed, 1);
+    // Only the Smelter is built and running -> countdown.
+    const t = N.houseTimer(D, { home: { 7: { level: 1 } }, automations: { 7: run7 } }, NOW);
     assert.equal(t.end, NOW - 100_000 + 10 * per * 1000);
     assert.match(t.title, /Copper Bar x10/);
-    // Finished run -> Done.
-    const done = N.houseTimer(D, user, NOW + 1e9);
+    // Kiln built but nothing running -> Idle, even while the Smelter runs; speed structures don't count.
+    const idle = N.houseTimer(D, { home: { 1: { level: 3 }, 7: { level: 1 }, 10: { level: 1 } }, automations: { 7: run7 } }, NOW);
+    assert.equal(idle.ready, true);
+    assert.equal(idle.text, 'Idle');
+    assert.match(idle.title, /Kiln.*idle/);
+    assert.match(idle.title, /Copper Bar x10/);
+    const two = N.houseTimer(D, { home: { 7: { level: 1 }, 10: { level: 1 } } }, NOW);
+    assert.equal(two.text, '2 idle');
+    // Finished run -> Claim.
+    const done = N.houseTimer(D, { home: { 7: { level: 1 } }, automations: { 7: run7 } }, NOW + 1e9);
     assert.equal(done.ready, true);
+    assert.equal(done.text, 'Claim');
     assert.equal(N.houseTimer(D, {}, NOW), null);
+    assert.equal(N.houseTimer(D, { home: { 1: { level: 5 } } }, NOW), null);
+});
+
+test('timer view: whole hours (rounded down) when asked, minutes under an hour', () => {
+    const at = s => ({ end: NOW + s * 1000 });
+    assert.equal(N.timerView(at(23 * 3600 + 3 * 60), NOW).text, '23h 03m');
+    assert.equal(N.timerView(at(23 * 3600 + 59 * 60), NOW, 0, true).text, '23h');
+    assert.equal(N.timerView(at(28 * 3600 + 10), NOW, 0, true).text, '28h');
+    assert.equal(N.timerView(at(45 * 60), NOW, 0, true).text, '45:00');
+    assert.equal(N.timerView({ end: null, ready: true, text: 'Idle' }, NOW, 0, true).text, 'Idle');
 });
 
 test('attunement timer: earliest slot to run out while an action runs, else shards', () => {

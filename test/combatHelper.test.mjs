@@ -233,3 +233,14 @@ test('gain score: opening beats XP, XP beats gate progress, then food', () => {
     assert.deepEqual(H.topGains([food, gate, none, xp, open]), [open, xp, gate]);
     assert.deepEqual(H.topGains([none, food], 3), [food]);
 });
+
+test('no gear gain on Outskirts: explains that gear only gates, or what the next action needs', () => {
+    const ctx = { kind: 'outskirts' };
+    const passing = { base: { rows: [{ id: '1', level: 1, startable: true, rate: 100 }], locked: { id: '2', name: 'Next Tree', level: 50, rate: 100 }, rates: { 1: 100, 2: 100 } } };
+    const t = H.noGainText(passing, ctx);
+    assert.match(t, /already passes the survival check for every Outskirts action here/);
+    assert.match(t, /Next Tree, only needs level 50/);
+    const failing = { base: { rows: [{ id: '1', level: 1, startable: false, rate: 82 }], locked: null, rates: { 1: 82 } } };
+    assert.match(H.noGainText(failing, ctx), /now 82%.*needs 100%/);
+    assert.match(H.noGainText({ base: null }, { kind: 'combat' }), /raises your XP\/h/);
+});

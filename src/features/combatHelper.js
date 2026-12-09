@@ -548,12 +548,25 @@ function needsText(w) {
     return txt;
 }
 
+// Why no upgrade is listed. On Outskirts gear only decides whether an action can be started (survival 100); it
+// doesn't change the XP/h, so once every action in reach passes there is nothing an upgrade can add here.
+export function noGainText(res, ctx) {
+    if (ctx.kind !== 'outskirts') return 'No single upgrade step of your worn combat gear raises your XP/h or cuts your food here.';
+    const target = res.base ? gateTarget(ctx, res.base) : null;
+    if (target == null) {
+        const locked = res.base?.locked;
+        const next = locked ? ` The next one, ${locked.name}, only needs level ${locked.level}.` : '';
+        return `Your gear already passes the survival check for every Outskirts action here, and gear doesn't change Outskirts XP/h, so an upgrade adds nothing on this page.${next} For gear upgrades that raise XP/h, open a monster page.`;
+    }
+    const name = data.actions?.byId?.[target]?.name || 'the next Outskirts action';
+    const rate = res.base.rates?.[target];
+    return `No single upgrade step of your worn combat gear raises your survival for ${name}${rate != null ? ` (now ${fmtRate(rate)}, needs 100%)` : ''}: it needs several upgrades together, or higher combat levels.`;
+}
+
 function gainsBlock(res, ctx) {
     if (res.pending) return '<div class="rs-ch-sub-head">Next gear upgrade</div><div class="rs-ch-note">Trying the next upgrade of each worn piece…</div>';
     let html = '<div class="rs-ch-sub-head">Next gear upgrade</div>';
-    if (!res.gains.length) {
-        return html + `<div class="rs-ch-note">${ctx.kind === 'outskirts' ? 'No single upgrade step of your worn combat gear opens or improves an Outskirts action here.' : 'No single upgrade step of your worn combat gear raises your XP/h or cuts your food here.'}</div>`;
-    }
+    if (!res.gains.length) return html + `<div class="rs-ch-note">${escapeHtml(noGainText(res, ctx))}</div>`;
     for (const w of res.gains) {
         const needs = needsText(w);
         html += `<div class="rs-ch-gain">
