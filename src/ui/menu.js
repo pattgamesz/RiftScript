@@ -282,7 +282,13 @@ function renderChangelogCard() {
         <div class="rs-card">
             <div class="rs-card-header">Changelog</div>
             <div class="rs-changelog">
-                                <div class="rs-changelog-section">v1.7.3.3 — Idle house structures, Outskirts breakdown, mobile fix</div>
+                                <div class="rs-changelog-section">v1.7.3.4 — Expected loot with double loot chance, Combat Sim and settings on phones</div>
+                                <ul>
+                                    <li><b>Expected loot:</b> the Expected value on the Loot card now counts your Double Loot / Double Yield / Multi Craft chance (and the Bountiful Harvest tome when gathering), the same way the game does. Before, it was too low by that chance (e.g. about 49% too low with +49% Double Ranged Loot Chance).</li>
+                                    <li><b>Combat Sim on phones:</b> one column, with the monster list, Simulate and the results first and your setup below. Equipment, relic mods, attunement and map rows fit the screen.</li>
+                                    <li><b>Fix:</b> the RiftScript page (Settings and the other tabs) was wider than the screen on phones, so the setting names were off-screen. It's now one column there, with the tab menu as buttons at the top.</li>
+                                </ul>
+                                <div class="rs-changelog-section" style="margin-top:16px;padding-top:12px;border-top:1px solid #2a3a50">v1.7.3.3 — Idle house structures, Outskirts breakdown, mobile fix</div>
                                 <ul>
                                     <li><b>House timer:</b> the timer next to House in the game menu now says <b>Idle</b> when one of your automation structures has nothing running (or "2 idle", …), and <b>Claim</b> when a run has finished, before counting down to the next one. Hover it to see every structure.</li>
                                     <li><b>Menu timers in whole hours:</b> new option under Settings → General: "23h" instead of "23h 03m" (rounded down).</li>

@@ -17,9 +17,16 @@
 // the page bridge) or else from the shared player cache (getUser payload).
 // Expected loot: data.drops per action (chance x expected amount; FAILED,
 // RARE and UNIQUE drops are not counted, as in the estimator) x actions/hour
-// x hours. Actions/hour: the game's own Estimates tab for this action when it
+// x hours x the loot-roll chance. Actions/hour: the game's own Estimates tab for this action when it
 // has been read (reader.js 'game-estimates'), else the estimator's number for
 // this action, else the action's base speed.
+//
+// Loot-roll chance [client v1.7.3 Fs()/Gs(): et(chance)]: the whole loot
+// step runs once more with the Stats tab's "Double <Skill> Loot Chance"
+// (combat), "Double <Skill> Yield Chance" plus the Bountiful Harvest tome's
+// extra-gather chance (gathering) or "<Skill> Multi Craft Chance" (crafting).
+// Taken from the game's own functions (gameCalc.lootChances), else from the
+// Stats tab row when it was on screen for this action.
 //
 // Values: market price from the last market visit (<= 24 h), else NPC price;
 // each row says which and how old the market prices are.
@@ -30,6 +37,7 @@ import { parseNumber, pollWhileVisible } from '../core/util.js';
 import { data } from '../game/data.js';
 import { getMarketPrice } from '../game/marketReader.js';
 import { isCountedDrop, dropPerHour, fallbackActionsPerHour } from './estimator.js';
+import { gameCalc } from '../bridge/gameCalc.js';
 import { valueOfLines, sourceLabel, formatGold, formatCount } from './itemValue.js';
 
 const CSS_ID = 'rs-loot-summary-css';
@@ -41,6 +49,11 @@ const APH_MAX_AGE_MS = 24 * 60 * 60_000;
 let started = false;
 let aphStore = null;   // { [skill|action]: { aph, time } } from the game's Estimates tab
 let liveAction = null; // { actionId, skillId, startMs, at } from the game's startAction answer
+const statsChance = new Map(); // skill|action -> % read from the Stats tab
+
+const GATHER_SKILLS = new Set(['1', '2', '5', '9', '13', '17']);
+const BOUNTIFUL_TOME_SLOT = 251;
+const BOUNTIFUL_PASSIVE = 10;
 
 // ─── Pure helpers (tested) ────────────────────────────────
 
@@ -106,13 +119,46 @@ export function parseLootRows(rows, items) {
     return out;
 }
 
+// Bountiful Harvest tome [client Ia()]: % chance to gather one more time,
+// doubled by its mastery passive.
+export function harvestChance(user, itemsById) {
+    const id = user?.equipment?.[BOUNTIFUL_TOME_SLOT]?.id;
+    const item = id != null ? itemsById?.[id] : null;
+    const st = item?.stats?.global && typeof item.stats.global === 'object' ? item.stats.global : item?.stats;
+    const v = Number(st?.harvestChance) || 0;
+    return v * (user?.masteries?.passives?.[BOUNTIFUL_PASSIVE]?.level ? 2 : 1);
+}
+
+// % chance the loot step runs once more for this action. `chances` = the
+// game's { combatLoot, gatherYield, multiCraft } (each 0 outside its own
+// skill kind); `harvest` = harvestChance(), counted for gathering only.
+export function lootRollChance({ chances, skillId, harvest = 0 }) {
+    if (!chances) return null;
+    const n = k => Number(chances[k]) || 0;
+    const gather = GATHER_SKILLS.has(String(skillId));
+    return n('combatLoot') + n('gatherYield') + n('multiCraft') + (gather ? harvest : 0);
+}
+
+// Stats tab rows [{ name, value }] -> the loot-roll %, or null when absent.
+export function parseStatsChance(rows) {
+    for (const r of rows || []) {
+        const name = String(r.name || '').replace(/\s+/g, ' ').trim();
+        if (!/^(Double .+ (Loot|Yield) Chance|.+ Multi Craft Chance)$/i.test(name)) continue;
+        const m = /-?\d[\d,]*(\.\d+)?/.exec(String(r.value || ''));
+        if (m) return parseFloat(m[0].replace(/,/g, ''));
+    }
+    return null;
+}
+
 // Expected items for `hours` of the action: [{ itemId, amount }].
-export function expectedLoot(drops, actionsPerHour, hours) {
+// `lootChance` = % chance the loot step runs once more.
+export function expectedLoot(drops, actionsPerHour, hours, lootChance = 0) {
     const out = new Map();
     if (!(actionsPerHour > 0) || !(hours > 0)) return [];
+    const roll = 1 + Math.max(0, Number(lootChance) || 0) / 100;
     for (const d of drops || []) {
         if (!isCountedDrop(d) || d.item == null) continue;
-        const amount = dropPerHour(d, actionsPerHour) * hours;
+        const amount = dropPerHour(d, actionsPerHour) * hours * roll;
         if (!(amount > 0)) continue;
         out.set(d.item, (out.get(d.item) || 0) + amount);
     }
@@ -132,11 +178,11 @@ export function pickActionsPerHour({ stored, estimation, action, skillId, action
 }
 
 // Collected and expected values. `loot` = { [itemId]: amount }.
-export function lootSummary({ loot, drops, actionsPerHour, hours, itemsById, lookup = getMarketPrice }) {
+export function lootSummary({ loot, drops, actionsPerHour, hours, lootChance = 0, itemsById, lookup = getMarketPrice }) {
     const collectedLines = Object.entries(loot || {}).map(([itemId, amount]) => ({ itemId, amount }));
     const collected = valueOfLines(collectedLines, itemsById, lookup);
     const expected = hours > 0 && actionsPerHour > 0
-        ? valueOfLines(expectedLoot(drops, actionsPerHour, hours), itemsById, lookup)
+        ? valueOfLines(expectedLoot(drops, actionsPerHour, hours, lootChance), itemsById, lookup)
         : null;
     return { collected, expected };
 }
@@ -202,6 +248,27 @@ function readLootCard($card) {
     return parseLootRows(rows, data.items);
 }
 
+// The Stats tab's loot-roll row, while that tab is on screen.
+function readStatsChance(ids) {
+    const rows = [];
+    $('skill-page .card .row').each((_i, el) => {
+        const $el = $(el);
+        rows.push({ name: $el.children().first().text(), value: $el.children().last().text() });
+    });
+    const pct = parseStatsChance(rows);
+    const key = `${ids.skillId}|${ids.actionId}`;
+    if (pct !== null) statsChance.set(key, pct);
+    return statsChance.has(key) ? statsChance.get(key) : null;
+}
+
+function currentLootChance(ids) {
+    const fromDom = readStatsChance(ids);
+    let chances = null;
+    try { chances = gameCalc.available() ? gameCalc.lootChances(ids.skillId, ids.actionId) : null; } catch (e) { chances = null; }
+    const fromGame = lootRollChance({ chances, skillId: ids.skillId, harvest: harvestChance(getCachedUser()?.user ?? getCachedUser(), data.items.byId) });
+    return fromGame ?? fromDom ?? 0;
+}
+
 function cleanup() {
     $(`.${ELAPSED_CLASS}, .${SUMMARY_CLASS}`).remove();
 }
@@ -262,11 +329,13 @@ function tick() {
         skillId: ids.skillId,
         actionId: ids.actionId,
     });
+    const lootChance = currentLootChance(ids);
     const { collected, expected } = lootSummary({
         loot,
         drops: data.drops.byAction[ids.actionId] || [],
         actionsPerHour: aph.value,
         hours: known ? elapsed / 3_600_000 : 0,
+        lootChance,
         itemsById: data.items.byId,
     });
 
@@ -289,8 +358,12 @@ function tick() {
         const chip = ratio === null ? '' : ` <span class="rs-ls-chip ${ratio >= 0 ? 'rs-ls-up' : 'rs-ls-down'}" title="Collected vs expected">${ratio >= 0 ? '+' : ''}${Math.round(ratio * 100)}%</span>`;
         setHtml($e.find('.rs-ls-title'), `Expected${chip}`);
         setText($e.find('.rs-ls-sub'),
-            `${formatCount(aph.value)} actions/h (${aph.source}) · ${expected.lines.length ? sourceLabel(expected, now) : 'no counted drops'}`);
+            `${formatCount(aph.value)} actions/h (${aph.source})${lootChance > 0 ? ` · +${formatPct(lootChance)} loot chance` : ''} · ${expected.lines.length ? sourceLabel(expected, now) : 'no counted drops'}`);
     }
+}
+
+function formatPct(v) {
+    return `${Math.round(v * 10) / 10}%`;
 }
 
 const CSS = `

@@ -392,3 +392,14 @@ export function findTableRef(src, field, keyField) {
     const [alias, prop] = [...found][0].split('.');
     return { alias, prop };
 }
+
+// Utility functions a component binds as fields, e.g.
+// `this.calcCombatLoot=Q.F5$`. Returns every distinct { alias, prop } found.
+export function findBoundExports(src, name) {
+    const esc = name.replace(/[$]/g, '\\$');
+    const re = new RegExp('this\\.' + esc + '\\s*=\\s*([\\w$]+)\\.([\\w$]+)\\s*[,;})]', 'g');
+    const found = new Set();
+    let m;
+    while ((m = re.exec(src))) found.add(m[1] + '\u0000' + m[2]);
+    return [...found].map(k => { const [alias, prop] = k.split('\u0000'); return { alias, prop }; });
+}

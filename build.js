@@ -108,5 +108,7 @@ if (watch) {
     await esbuild.build(config);
     fs.copyFileSync('public/riftscript.user.js', 'plugin.js');
     stampIndexHtml();
+    // Read by rift-guild.com/riftscript to show the live version (CORS header in firebase.json).
+    fs.writeFileSync('public/version.json', JSON.stringify({ version: VERSION }) + '\n');
     console.log(`Built v${VERSION} → plugin.js + public/riftscript.user.js + index.html`);
 }

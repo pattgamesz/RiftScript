@@ -387,3 +387,21 @@ test('game client bundle: calcEstimates / calcSurvival rebuilt and checked by ha
     assert.ok(r2.actions > 0 && r2.food > 0 && r2.rate >= 0 && r2.rate <= 100, JSON.stringify(r2));
     assert.ok(eng.estimates(armed, 6, fight.id).skillExp > 0);
 });
+
+test('game client bundle: Stats-tab loot chances (RIFTSCRIPT_BUNDLE)', { skip: !BUNDLE }, async () => {
+    const { loadBundleRequire, blankUser } = await import('./bundle-loader.mjs');
+    const { buildGameData } = await import('../src/game/gameDataAdapter.js');
+    const eng = createEngine(loadBundleRequire(BUNDLE));
+    const D = buildGameData(JSON.parse(readFileSync(fileURLToPath(new URL('../public/data/game.json', import.meta.url)), 'utf8')));
+    const user = blankUser(D.skills.list.map(s => s.id));
+    const fight = D.actions.list.find(a => a.type === 'MONSTER');
+    const pine = D.actions.byName['Pine Tree'];
+    assert.deepEqual(eng.lootChances(user, 6, fight.id), { combatLoot: 0, gatherYield: 0, multiCraft: 0 });
+    // A worn amulet's Double Combat Loot Chance counts for combat, not for woodcutting.
+    const statOf = i => (i.stats?.global || i.stats || {});
+    const amulet = D.items.list.find(i => statOf(i).combatLoot > 0);
+    assert.ok(amulet, 'an item with combatLoot');
+    const worn = { ...user, equipment: { 50: { id: String(amulet.id) } } };
+    assert.equal(eng.lootChances(worn, 6, fight.id).combatLoot, statOf(amulet).combatLoot);
+    assert.equal(eng.lootChances(worn, 1, pine.id).combatLoot, 0);
+});

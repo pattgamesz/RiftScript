@@ -2,7 +2,7 @@
 // from the live webpack bundle (see shared/calcSource.js for how a method is
 // sliced and re-bound). Read-only: it only calls pure game functions on a
 // copy of the player object; it never touches the game's state or services.
-import { describeMethod, buildMethod, findTableRef, findMethodDefs, parseFactoryParams, parseRequireAliases } from '../shared/calcSource.js';
+import { describeMethod, buildMethod, findTableRef, findMethodDefs, parseFactoryParams, parseRequireAliases, findBoundExports } from '../shared/calcSource.js';
 
 // The bundle's chunk array (`self.webpackChunk<name>`), found by name pattern.
 export function findChunkGlobal(win) {
@@ -47,6 +47,26 @@ function resolveTable(host, req, field, keyField) {
     return table;
 }
 
+// A utility function components bind as `this.<name>=Alias.prop`, resolved
+// through each binding module's require aliases. Every binding must point at
+// the same function; returns null when there is none or they disagree.
+export function boundFunction(sources, req, name) {
+    let fn = null;
+    for (const s of sources) {
+        if (s.src.indexOf('this.' + name + '=') < 0) continue;
+        const params = parseFactoryParams(s.src);
+        const aliases = parseRequireAliases(s.src, params && params[2]);
+        for (const { alias, prop } of findBoundExports(s.src, name)) {
+            const id = aliases[alias];
+            const f = id ? req(id)?.[prop] : null;
+            if (typeof f !== 'function') continue;
+            if (fn && fn !== f) return null;
+            fn = f;
+        }
+    }
+    return fn;
+}
+
 // Actions of the skill page list the action belongs to (the game computes
 // survival over that list, highest level first, carrying the previous rate).
 export function actionListFor(skill, actionId) {
@@ -70,6 +90,13 @@ export function createEngine(req) {
     const skills = resolveTable(estHost, req, 'skillData', 'skillId');
     const actions = resolveTable(estHost, req, 'actionData', 'actionId');
 
+    // Stats-tab chances (client v1.7.3): each is 0 outside its own skill kind.
+    // Optional: estimates and survival work without them.
+    const chanceFns = {};
+    for (const [key, name] of [['combatLoot', 'calcCombatLoot'], ['gatherYield', 'calcGatherYield'], ['multiCraft', 'calcMultiCraft']]) {
+        try { chanceFns[key] = boundFunction(sources, req, name); } catch (e) { chanceFns[key] = null; }
+    }
+
     const skillOf = id => { const s = skills[id]; if (!s) throw new Error('unknown skill ' + id); return s; };
     const actionOf = id => { const a = actions[id]; if (!a) throw new Error('unknown action ' + id); return a; };
 
@@ -89,6 +116,17 @@ export function createEngine(req) {
             const all = calcSurvival(user, skill, list);
             const out = {};
             for (const id of ids) if (all[id]) out[id] = all[id];
+            return out;
+        },
+        // { combatLoot, gatherYield, multiCraft } in % for the action (the
+        // "Double … Loot / Yield Chance" and "Multi Craft Chance" Stats rows),
+        // or null when one of the functions was not found.
+        lootChances(user, skillId, actionId) {
+            if (!chanceFns.combatLoot || !chanceFns.gatherYield || !chanceFns.multiCraft) return null;
+            const sid = Number(skillId), aid = Number(actionId);
+            skillOf(sid); actionOf(aid);
+            const out = {};
+            for (const [k, f] of Object.entries(chanceFns)) { const v = Number(f(user, sid, aid)); out[k] = Number.isFinite(v) ? v : 0; }
             return out;
         },
         // Smoke test: a finite result for the first non-combat action found.

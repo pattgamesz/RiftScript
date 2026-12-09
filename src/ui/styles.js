@@ -431,6 +431,7 @@ riftscript-page {
 }
 .rs-col-left {
     flex: 1;
+    min-width: 0;
     display: flex;
     flex-direction: column;
     gap: var(--gap, 24px);
@@ -438,6 +439,41 @@ riftscript-page {
 .rs-col-right {
     width: 280px;
     flex-shrink: 0;
+}
+/* Phones: one column, the menu first. */
+@media (max-width: 760px) {
+    .rs-layout {
+        flex-direction: column;
+        padding: var(--margin, 12px);
+        gap: var(--margin, 12px);
+    }
+    .rs-col-right {
+        width: auto;
+        order: -1;
+    }
+    /* The tab menu as a block of wrapping buttons instead of a tall list. */
+    .rs-col-right .rs-card {
+        display: flex;
+        flex-wrap: wrap;
+    }
+    .rs-col-right .rs-card-header {
+        display: none;
+    }
+    .rs-col-right .rs-menu-btn {
+        flex: 1 0 auto;
+        width: auto;
+        min-height: 0;
+        padding: 10px 14px;
+        justify-content: center;
+        border-bottom: none;
+    }
+    .rs-header {
+        padding: var(--margin, 12px);
+        padding-bottom: 0;
+    }
+    riftscript-page .rs-row {
+        padding: var(--margin, 12px);
+    }
 }
 .rs-card {
     background: #172033;
@@ -541,6 +577,8 @@ riftscript-page .rs-row:last-child {
     display: flex;
     flex-direction: column;
     gap: 2px;
+    flex: 1;
+    min-width: 0;
 }
 .rs-setting-desc {
     font-size: 0.75em;
@@ -562,6 +600,7 @@ riftscript-page .rs-row:last-child {
     display: inline-block;
     width: 36px;
     height: 20px;
+    flex: none;
 }
 .rs-toggle input {
     opacity: 0;
@@ -2121,6 +2160,43 @@ combatsim-page {
 }
 .cs-equip-grid .cs-equip-slot:nth-child(even) {
     border-right: none;
+}
+
+/* Phones: one column, the controls (monster list, Simulate, results) first, then the setup. */
+@media (max-width: 760px) {
+    .cs-alert { margin: 12px 12px 0; }
+    .cs-layout {
+        flex-direction: column;
+        padding: 12px;
+        gap: 12px;
+    }
+    .cs-col-side {
+        width: auto;
+        order: -1;
+        gap: 12px;
+    }
+    .cs-col-main { gap: 12px; }
+    .cs-equip-grid,
+    .cs-stat-grid,
+    .cs-guild-grid { grid-template-columns: minmax(0, 1fr); }
+    .cs-equip-slot, .cs-stat-row, .cs-guild-row { min-width: 0; }
+    .cs-equip-grid .cs-equip-slot,
+    .cs-stat-row,
+    .cs-guild-row { border-right: none !important; }
+    .cs-equip-slot { padding: 6px 12px; }
+    .cs-equip-slot-name,
+    .cs-equip-slot-empty { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cs-equip-select { min-width: 0; max-width: 55%; flex: 0 1 auto; }
+    .cs-control-row,
+    .cs-toggle-row,
+    .cs-consumable-select-row { padding-left: 12px; padding-right: 12px; gap: 8px; }
+    .cs-control-row > span:first-child,
+    .cs-consumable-select-row > span:first-child { min-width: 0; }
+    .cs-control-row > .cs-select,
+    .cs-consumable-select-row > .cs-select { flex: 0 0 auto; min-width: 76px; max-width: 55%; }
+    .cs-control-row > span:last-child:not(:first-child) { flex: 0 1 auto; min-width: 0; max-width: 65%; }
+    .cs-control-row > span:last-child .cs-select { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+    .cs-setup-tab { padding-left: 4px; padding-right: 4px; }
 }
 
 .cs-setup-tabs {

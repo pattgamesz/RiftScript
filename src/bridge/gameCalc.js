@@ -4,6 +4,7 @@
 //   gameCalc.available()                          → true once the formulas were found and player data is in
 //   gameCalc.estimates(skillId, actionId, opts?)  → { actions?, skillExp, totalExp } per hour, or null
 //   gameCalc.survival(skillId, actionIds, opts?)  → { [actionId]: { rate, food, actions, keys } }, or null
+//   gameCalc.lootChances(skillId, actionId)       → { combatLoot, gatherYield, multiCraft } in %, or null
 //
 // `opts` = { overrides, patch } applied to a copy of the last captured player
 // object in the page world (overrides replace top-level fields, patch merges
@@ -59,6 +60,11 @@ export const gameCalc = {
         if (disabledReason) return null;
         const r = rpc('survival', { skillId, actionIds: (actionIds || []).map(String), overrides: opts.overrides || null, patch: opts.patch || null });
         return r.ok && r.value ? r.value : null;
+    },
+    lootChances(skillId, actionId, opts = {}) {
+        if (disabledReason) return null;
+        const r = rpc('lootChances', { skillId, actionId, overrides: opts.overrides || null, patch: opts.patch || null });
+        return r.ok && r.value && typeof r.value === 'object' ? r.value : null;
     },
     disable(reason) {
         if (disabledReason) return;

@@ -145,3 +145,29 @@ test('newest of startAction answer and cached player data wins', () => {
     assert.equal(ls.pickRunning(live, null, 0), live);
     assert.equal(ls.pickRunning(null, null, 0), null);
 });
+
+test('loot-roll chance: double loot / yield / multi craft, Bountiful Harvest for gathering only', () => {
+    // Ranged with +49.28 % Double Ranged Loot Chance: drops x 1.4928.
+    const drops = [{ item: 1, chance: 0.5, amount: 1, avg: 2, type: null }];
+    near(ls.expectedLoot(drops, 100, 1, 49.28)[0].amount, 0.5 * 2 * 100 * 1.4928);
+    near(ls.expectedLoot(drops, 100, 1)[0].amount, 100);
+    // Above 100 % the step runs twice for sure plus the rest: still 1 + x/100.
+    near(ls.expectedLoot(drops, 100, 1, 125)[0].amount, 225);
+    const s = ls.lootSummary({ loot: {}, drops: [{ item: 1, chance: 1, amount: 1, avg: 1, type: null }], actionsPerHour: 100, hours: 1, lootChance: 50, itemsById: items, lookup });
+    near(s.expected.total, 150 * 5);
+
+    assert.equal(ls.lootRollChance({ chances: null, skillId: 14 }), null);
+    assert.equal(ls.lootRollChance({ chances: { combatLoot: 49.28, gatherYield: 0, multiCraft: 0 }, skillId: 14, harvest: 6 }), 49.28);
+    assert.equal(ls.lootRollChance({ chances: { combatLoot: 0, gatherYield: 20, multiCraft: 0 }, skillId: 1, harvest: 6 }), 26);
+    assert.equal(ls.lootRollChance({ chances: { combatLoot: 0, gatherYield: 0, multiCraft: 15 }, skillId: 3, harvest: 6 }), 15);
+
+    const tomes = { 9: { id: 9, stats: { harvestChance: 3 } } };
+    assert.equal(ls.harvestChance({ equipment: { 251: { id: 9 } } }, tomes), 3);
+    assert.equal(ls.harvestChance({ equipment: { 251: { id: 9 } }, masteries: { passives: { 10: { level: 1 } } } }, tomes), 6);
+    assert.equal(ls.harvestChance({ equipment: {} }, tomes), 0);
+
+    assert.equal(ls.parseStatsChance([{ name: 'Accuracy', value: '90%' }, { name: 'Double Ranged Loot Chance', value: '+49.28%' }]), 49.28);
+    assert.equal(ls.parseStatsChance([{ name: 'Double Mining Yield Chance', value: '+12%' }]), 12);
+    assert.equal(ls.parseStatsChance([{ name: 'Smithing Multi Craft Chance', value: '+7.5%' }]), 7.5);
+    assert.equal(ls.parseStatsChance([{ name: 'Ranged XP', value: '+170.68%' }]), null);
+});

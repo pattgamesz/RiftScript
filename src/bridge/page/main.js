@@ -210,6 +210,10 @@ import { findChunkGlobal, captureRequire, createEngine } from './engine.js';
             const { eng, u } = withUser(args);
             return eng.survival(u, args.skillId, args.actionIds);
         },
+        lootChances(args) {
+            const { eng, u } = withUser(args);
+            return eng.lootChances(u, args.skillId, args.actionId);
+        },
     }, makeEvent);
 
     try { document.dispatchEvent(makeEvent(BRIDGE_READY_EVENT, JSON.stringify({ early, installedAt, hooks: stats.hooks }))); } catch (e) { /* noop */ }
